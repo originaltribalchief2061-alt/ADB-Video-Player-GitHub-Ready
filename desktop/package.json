@@ -18,7 +18,7 @@
     "lint": "tsc --noEmit",
     "test": "tsc --noEmit",
     "test:desktop": "tsc --noEmit && tsc -p tsconfig.electron.json && node --test tests/core.test.mjs",
-    "dist:win": "npm run build:vite && npm run build:electron && electron-builder --win",
+    "dist:win": "node scripts/ensure-icons.mjs && npm run build:vite && npm run build:electron && electron-builder --win",
     "dist:deb": "node scripts/build-deb.mjs",
     "dist:web": "node scripts/build-web.mjs"
   },

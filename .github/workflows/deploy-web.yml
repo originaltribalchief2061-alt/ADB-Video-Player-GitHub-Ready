@@ -46,11 +46,13 @@ jobs:
           fi
           touch desktop/dist/.nojekyll
 
+          SHORT_SHA="$(printf '%s' "${SHA}" | cut -c1-7)"
           cd desktop/dist
+          rm -rf .git
           git init -b gh-pages
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "Deploy Web Edition from ${SHA::7}"
+          git commit -m "Deploy Web Edition from ${SHORT_SHA}"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
           git push --force origin gh-pages

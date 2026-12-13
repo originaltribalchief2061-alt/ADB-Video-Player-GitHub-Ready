@@ -123,7 +123,7 @@ test('SQLite database persists playlists, nested folders, entries, move/copy, du
   db1.close();
   db2.close();
 
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }); } catch {}
 });
 
 test('SQLite v2 migration backup, saved_queues, import_jobs, clearPlaylistEntries, and restore work safely', async () => {
@@ -213,7 +213,7 @@ test('SQLite v2 migration backup, saved_queues, import_jobs, clearPlaylistEntrie
   assert.ok(db.listPlaylists().some((p) => p.name === 'Legacy Dance List'));
 
   db.close();
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }); } catch {}
 });
 
 test('Subtitle parser supports SRT, VTT, and ASS with sync offset', () => {
@@ -285,7 +285,7 @@ test('FFmpeg probes, generates thumbnail, and streams MP4/MKV via LocalMediaServ
     assert.ok(buf.byteLength > 1000);
   } finally {
     server.stop();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }); } catch {}
   }
 });
 
@@ -433,5 +433,5 @@ test('SQLite deleteMediaItems cascades cleanly and customized settings fields pe
   assert.deepEqual(loaded.library.excludedFolderKeywords, ['.thumbnails', 'temp-cache']);
   dbReopen.close();
 
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }); } catch {}
 });

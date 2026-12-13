@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDebBuffer, createTarGzBuffer, inspectTarGzEntries, parseDebMembers } from './debArchive.mjs';
+import { ensureIcons } from './ensure-icons.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -133,6 +134,7 @@ function main() {
   const synopsis = pkg.build?.linux?.synopsis || 'Ultimate Desktop Video Player';
   const description = pkg.build?.linux?.description || pkg.description || synopsis;
 
+  ensureIcons();
   ensureLinuxFfmpeg();
 
   console.log('[deb] Building Vite renderer & Electron main...');

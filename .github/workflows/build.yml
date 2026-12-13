@@ -102,7 +102,8 @@ jobs:
           ```
           EOF
 
-          BASE_URL="${BASE_URL}" SHA_SHORT="${SHA::7}" node -e '
+          SHORT_SHA="$(printf '%s' "${SHA}" | cut -c1-7)"
+          BASE_URL="${BASE_URL}" SHA_SHORT="${SHORT_SHA}" node -e '
             const fs = require("node:fs");
             const tpl = fs.readFileSync("/tmp/release-notes.tpl", "utf8");
             const out = tpl
@@ -130,7 +131,12 @@ jobs:
           # Attach installer scripts directly to the release
           for script_file in scripts/install.sh scripts/install.ps1; do
             if [ -f "${script_file}" ]; then
-              gh release upload "${TAG}" "${script_file}" --repo "${REPO}" --clobber
+              for i in 1 2 3; do
+                if gh release upload "${TAG}" "${script_file}" --repo "${REPO}" --clobber; then
+                  break
+                fi
+                sleep $((3 * i))
+              done
             fi
           done
 
