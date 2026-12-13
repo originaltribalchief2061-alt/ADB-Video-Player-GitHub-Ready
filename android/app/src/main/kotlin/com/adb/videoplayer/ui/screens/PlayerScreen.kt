@@ -109,6 +109,7 @@ import com.adb.videoplayer.util.Formatters
 import com.adb.videoplayer.util.SubtitleParser
 import kotlinx.coroutines.delay
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PlayerScreen(
   uiState: AppUiState,
@@ -189,8 +190,8 @@ fun PlayerScreen(
   }
   val activeSubLines = if (externalLines.isNotEmpty()) externalLines else if (cfg.subtitlesEnabled) playbackState.embeddedSubLines else emptyList()
 
-  if (isEmbedStream && playbackState.streamEmbedUrl != null) {
-    val embedUrl = playbackState.streamEmbedUrl
+  val embedUrl = playbackState.streamEmbedUrl
+  if (!embedUrl.isNullOrBlank()) {
     val platformLabel = playbackState.streamPlatform ?: "Web Stream"
     Column(
       modifier = Modifier
@@ -242,7 +243,6 @@ fun PlayerScreen(
           .fillMaxWidth()
           .background(Color.Black),
         factory = { ctx: Context ->
-          @SuppressLint("SetJavaScriptEnabled")
           WebView(ctx).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
             settings.javaScriptEnabled = true

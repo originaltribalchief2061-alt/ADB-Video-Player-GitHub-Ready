@@ -44,7 +44,7 @@ Or install the **Portable `.exe`** (no installer wizard):
   ```
 
 ### Web Edition (Live or Offline `.zip`)
-- **Live Web App (GitHub Pages):** Enable **Settings → Pages → Build and deployment → Source: GitHub Actions** once in your GitHub repository. Every push automatically publishes the live Web Edition (with Study Playlist Studio at `/study-studio/`).
+- **Live Web App (GitHub Pages):** Enable **Settings → Pages → Build and deployment → Deploy from a branch → `gh-pages` / `(root)`** once in your GitHub repository. Every push automatically publishes the live Web Edition (with Study Playlist Studio at `/study-studio/`).
 - **Offline Web App (Linux / macOS):**
   ```bash
   curl -fsSL https://github.com/originaltribalchief2061-alt/ADB-Video-Player-GitHub-Ready/releases/latest/download/install.sh | bash -s -- --web --launch

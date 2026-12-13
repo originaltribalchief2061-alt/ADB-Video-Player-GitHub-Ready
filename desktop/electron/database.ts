@@ -267,6 +267,9 @@ export class AdbDatabase {
     if (!this.db) return;
     if (!this.dirty && fs.existsSync(this.dbFilePath)) return;
     const data = this.db.export();
+    try {
+      this.db.run('PRAGMA foreign_keys = ON;');
+    } catch {}
     const tmpPath = `${this.dbFilePath}.tmp`;
     fs.writeFileSync(tmpPath, Buffer.from(data));
     fs.renameSync(tmpPath, this.dbFilePath);
@@ -618,6 +621,9 @@ export class AdbDatabase {
         const item = this.getMediaById(id);
         if (item) {
           deleted.push(item);
+          this.run('DELETE FROM media_bookmarks WHERE media_id = ?', [id]);
+          this.run('DELETE FROM playback_history WHERE media_id = ?', [id]);
+          this.run('DELETE FROM playlist_entries WHERE media_id = ?', [id]);
           this.run('DELETE FROM media_items WHERE id = ?', [id]);
         }
       }
