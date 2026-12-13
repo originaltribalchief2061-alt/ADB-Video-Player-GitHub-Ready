@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractUrlFromInput, parseTimeOffsetSec, resolveStreamUrl } from './streamResolver';
+import {
+  APP_EMBED_REFERER,
+  extractUrlFromInput,
+  isEmbeddableYouTubePlaylist,
+  parseTimeOffsetSec,
+  resolveStreamUrl,
+  rewriteEmbedRequestHeaders,
+  stripFrameBlockingHeaders
+} from './streamResolver';
 
 test('resolves YouTube watch, youtu.be, shorts, live, and playlist links', () => {
   const watch = resolveStreamUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s');
@@ -157,4 +165,92 @@ test('parseTimeOffsetSec parses numeric and h/m/s timestamps', () => {
   assert.equal(parseTimeOffsetSec('2m15s'), 135);
   assert.equal(parseTimeOffsetSec('1h2m3s'), 3723);
   assert.equal(parseTimeOffsetSec(null), 0);
+});
+
+test('strips YouTube Mix/Radio playlists (RD...) and origin-less enablejsapi while preserving real playlists', () => {
+  const radioUrl =
+    'https://www.youtube.com/watch?v=YK5ft2xmyaM&list=RDYK5ft2xmyaM&start_radio=1&pp=ygUPcmVzaGFtIGthIHJ1bWFs';
+  const radio = resolveStreamUrl(radioUrl);
+  assert.equal(radio.ok, true);
+  if (radio.ok) {
+    assert.equal(radio.mode, 'embed');
+    assert.equal(radio.platform, 'YouTube');
+    assert.match(radio.embedUrl || '', /^https:\/\/www\.youtube\.com\/embed\/YK5ft2xmyaM\?/);
+    assert.doesNotMatch(radio.embedUrl || '', /[?&]list=/);
+    assert.doesNotMatch(radio.embedUrl || '', /enablejsapi=/);
+    assert.equal(radio.directUrl, 'https://www.youtube.com/watch?v=YK5ft2xmyaM');
+  }
+
+  const realPlaylistVideo = resolveStreamUrl('https://www.youtube.com/watch?v=YK5ft2xmyaM&list=PL1234567890&t=30');
+  assert.equal(realPlaylistVideo.ok, true);
+  if (realPlaylistVideo.ok) {
+    assert.match(realPlaylistVideo.embedUrl || '', /list=PL1234567890/);
+    assert.match(realPlaylistVideo.embedUrl || '', /start=30/);
+    assert.equal(realPlaylistVideo.directUrl, 'https://www.youtube.com/watch?v=YK5ft2xmyaM&t=30s');
+  }
+
+  assert.equal(isEmbeddableYouTubePlaylist('RDYK5ft2xmyaM'), false);
+  assert.equal(isEmbeddableYouTubePlaylist('RDMMabc'), false);
+  assert.equal(isEmbeddableYouTubePlaylist('LL'), false);
+  assert.equal(isEmbeddableYouTubePlaylist('WL'), false);
+  assert.equal(isEmbeddableYouTubePlaylist('PLabc123'), true);
+});
+
+test('rewriteEmbedRequestHeaders prevents YouTube Error 152-4 self-referer and cleans Electron UA', () => {
+  // Self-referer https://www.youtube.com/ on /embed/ triggers Error 152-4 and must be replaced
+  const selfRef = rewriteEmbedRequestHeaders(
+    'https://www.youtube.com/embed/YK5ft2xmyaM?autoplay=1',
+    {
+      referer: 'https://www.youtube.com/',
+      Origin: 'null',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 adb-video-player/2.0.0 Chrome/126.0.0.0 Electron/31.7.7 Safari/537.36'
+    },
+    'subFrame'
+  );
+  assert.equal(selfRef.Referer, APP_EMBED_REFERER);
+  assert.equal('referer' in selfRef, false);
+  assert.equal('Origin' in selfRef, false);
+  assert.doesNotMatch(selfRef['User-Agent'], /Electron\//);
+  assert.doesNotMatch(selfRef['User-Agent'], /adb-video-player\//);
+
+  // Missing or localhost referer on /embed/ also receives APP_EMBED_REFERER
+  const localRef = rewriteEmbedRequestHeaders(
+    'https://www.youtube.com/embed/YK5ft2xmyaM?autoplay=1',
+    { Referer: 'http://127.0.0.1:51234/embed-host' },
+    'subFrame'
+  );
+  assert.equal(localRef.Referer, APP_EMBED_REFERER);
+
+  // Inner player API calls keep their legitimate /embed/ Referer
+  const innerApi = rewriteEmbedRequestHeaders(
+    'https://www.youtube.com/youtubei/v1/player',
+    { Referer: 'https://www.youtube.com/embed/YK5ft2xmyaM?autoplay=1' },
+    'xhr'
+  );
+  assert.equal(innerApi.Referer, 'https://www.youtube.com/embed/YK5ft2xmyaM?autoplay=1');
+});
+
+test('stripFrameBlockingHeaders removes X-Frame-Options and CSP frame-ancestors for external subFrames', () => {
+  const stripped = stripFrameBlockingHeaders(
+    'https://www.youtube.com/watch?v=YK5ft2xmyaM',
+    {
+      'X-Frame-Options': ['SAMEORIGIN'],
+      'Content-Security-Policy': ["default-src 'self'; frame-ancestors 'self' https://youtube.com; script-src 'self'"],
+      'Content-Type': ['text/html']
+    },
+    'subFrame'
+  );
+  assert.equal('X-Frame-Options' in stripped, false);
+  assert.doesNotMatch(stripped['Content-Security-Policy'][0], /frame-ancestors/i);
+  assert.match(stripped['Content-Security-Policy'][0], /default-src 'self'/);
+  assert.deepEqual(stripped['Content-Type'], ['text/html']);
+
+  // Non-subFrame responses remain untouched
+  const mainFrame = stripFrameBlockingHeaders(
+    'https://www.youtube.com/watch?v=YK5ft2xmyaM',
+    { 'X-Frame-Options': ['SAMEORIGIN'] },
+    'mainFrame'
+  );
+  assert.deepEqual(mainFrame['X-Frame-Options'], ['SAMEORIGIN']);
 });

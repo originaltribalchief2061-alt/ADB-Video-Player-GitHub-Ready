@@ -211,6 +211,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
   const [hoverSeek, setHoverSeek] = useState<{ xPct: number; timeSec: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [embedNonce, setEmbedNonce] = useState(0);
+  const [useDirectPage, setUseDirectPage] = useState(false);
 
   const idleTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
@@ -221,6 +222,10 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
     origX: 0,
     origY: 0
   });
+
+  useEffect(() => {
+    setUseDirectPage(false);
+  }, [streamSource?.embedUrl, streamSource?.originalUrl]);
 
   useEffect(() => {
     setDraftAdj(videoAdjustments);
@@ -431,7 +436,11 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
               </div>
             )}
 
-            {isEmbedStream && streamSource?.embedUrl && (
+            {isEmbedStream && streamSource?.embedUrl && (() => {
+              const canSwitchDirect = Boolean(streamSource.directUrl && streamSource.directUrl !== streamSource.embedUrl);
+              const activeIframeSrc = useDirectPage && streamSource.directUrl ? streamSource.directUrl : streamSource.embedUrl;
+              const isGenericWebStream = !streamSource.platform || streamSource.platform === 'Web Stream';
+              return (
               <div className="embed-stream-stage" data-testid="embed-stream-stage">
                 <div className="stream-embed-toolbar">
                   <div className="stream-embed-meta">
@@ -443,6 +452,20 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
                     </span>
                   </div>
                   <div className="stream-embed-actions">
+                    {canSwitchDirect && (
+                      <button
+                        type="button"
+                        className={`btn btn-xs ${useDirectPage ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => {
+                          setUseDirectPage((v) => !v);
+                          setEmbedNonce((n) => n + 1);
+                        }}
+                        title="Switch between clean Embed Player and full Direct Page (useful if a video restricts embedding)"
+                        aria-label={useDirectPage ? 'Switch to Embed Player' : 'Switch to Direct Page'}
+                      >
+                        {useDirectPage ? 'Embed Player' : 'Direct Page'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-secondary btn-xs"
@@ -481,18 +504,20 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
                   </div>
                 </div>
                 <iframe
-                  key={`${streamSource.embedUrl}-${embedNonce}`}
+                  key={`${activeIframeSrc}-${embedNonce}`}
                   className="embed-stream-iframe"
                   data-testid="stream-embed-iframe"
                   data-platform={streamSource.platform || 'Web Stream'}
-                  src={streamSource.embedUrl}
+                  data-stream-mode={useDirectPage ? 'direct' : 'embed'}
+                  src={activeIframeSrc}
                   title={`${streamSource.platform || 'Web'} Stream Player`}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
                   referrerPolicy="strict-origin-when-cross-origin"
-                  sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-forms"
+                  sandbox={isGenericWebStream ? 'allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox allow-forms' : undefined}
                 />
               </div>
-            )}
+              );
+            })()}
 
             <video
               ref={videoRef}

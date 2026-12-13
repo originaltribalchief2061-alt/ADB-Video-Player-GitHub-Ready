@@ -333,6 +333,7 @@ export interface StreamSourceResult {
   startOffsetSec: number;
   reason: string;
   embedUrl?: string;
+  directUrl?: string;
   platform?: string;
   originalUrl?: string;
 }

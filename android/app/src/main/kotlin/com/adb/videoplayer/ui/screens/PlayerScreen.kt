@@ -193,6 +193,10 @@ fun PlayerScreen(
   val embedUrl = playbackState.streamEmbedUrl
   if (!embedUrl.isNullOrBlank()) {
     val platformLabel = playbackState.streamPlatform ?: "Web Stream"
+    val directPageUrl = playbackState.networkStreamUrl?.takeIf { it.isNotBlank() && it != embedUrl }
+    var useDirectPage by remember(embedUrl) { mutableStateOf(false) }
+    val activeStreamUrl = if (useDirectPage && directPageUrl != null) directPageUrl else embedUrl
+    val appEmbedHeaders = remember { mapOf("Referer" to "https://com.adb.videoplayer/") }
     Column(
       modifier = Modifier
         .fillMaxSize()
@@ -215,6 +219,19 @@ fun PlayerScreen(
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f)
         )
+        if (directPageUrl != null) {
+          TextButton(
+            onClick = { useDirectPage = !useDirectPage },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+          ) {
+            Text(
+              text = if (useDirectPage) "Embed" else "Direct",
+              color = Color.White,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.SemiBold
+            )
+          }
+        }
         TextButton(
           onClick = onOpenStreamUrl,
           contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
@@ -252,6 +269,7 @@ fun PlayerScreen(
             settings.useWideViewPort = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            settings.userAgentString = settings.userAgentString.replace("; wv", "")
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
               override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -259,16 +277,14 @@ fun PlayerScreen(
                 return scheme != "http" && scheme != "https"
               }
             }
-            tag = embedUrl
-            val headers = mapOf("Referer" to "https://www.youtube.com/")
-            loadUrl(embedUrl, headers)
+            tag = activeStreamUrl
+            loadUrl(activeStreamUrl, appEmbedHeaders)
           }
         },
         update = { wv ->
-          if (wv.tag != embedUrl) {
-            wv.tag = embedUrl
-            val headers = mapOf("Referer" to "https://www.youtube.com/")
-            wv.loadUrl(embedUrl, headers)
+          if (wv.tag != activeStreamUrl) {
+            wv.tag = activeStreamUrl
+            wv.loadUrl(activeStreamUrl, appEmbedHeaders)
           }
         }
       )

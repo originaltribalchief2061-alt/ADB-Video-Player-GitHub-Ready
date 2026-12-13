@@ -7,6 +7,7 @@ export interface ResolvedStream {
   originalUrl: string;
   playbackUrl: string;
   embedUrl?: string;
+  directUrl?: string;
   isDirectMedia?: boolean;
   isHls?: boolean;
   isDash?: boolean;
@@ -28,6 +29,173 @@ const BLOCKED_SCHEME_RE = /^\s*(javascript|data|vbscript|file|blob|about|chrome|
 const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
 const DOMAIN_LIKE_RE = /^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(:\d+)?(\/|\?|#|$)/;
 const YOUTUBE_ID_RE = /^[a-zA-Z0-9_-]{6,20}$/;
+const NON_EMBEDDABLE_YT_LIST_RE = /^(RD|LM|LL|WL|FL)/i;
+
+/**
+ * Valid non-YouTube HTTPS identity Referer used by desktop Electron & mobile WebView
+ * embedded players. Sending "https://www.youtube.com/" as Referer on /embed/ requests
+ * triggers YouTube's self-referer anti-spoofing block (Error code: 152 - 4), while
+ * omitting Referer (or sending file://) triggers Error 153.
+ */
+export const APP_EMBED_REFERER = 'https://com.adb.videoplayer/';
+
+/**
+ * Returns true only for YouTube playlists that work reliably in /embed/ players.
+ * Auto-generated Mix/Radio (RD...) and personal (LL/LM/WL/FL) lists fail in embeds.
+ */
+export function isEmbeddableYouTubePlaylist(listId: string | null | undefined): boolean {
+  const trimmed = (listId || '').trim();
+  if (!trimmed) return false;
+  return !NON_EMBEDDABLE_YT_LIST_RE.test(trimmed);
+}
+
+/**
+ * Pure helper for Electron webRequest.onBeforeSendHeaders to ensure embedded video
+ * players receive a valid HTTPS app Referer and standard Chrome User-Agent.
+ */
+export function rewriteEmbedRequestHeaders(
+  requestUrl: string,
+  rawHeaders: Record<string, string>,
+  resourceType?: string
+): Record<string, string> {
+  const headers: Record<string, string> = { ...rawHeaders };
+  let parsed: URL;
+  try {
+    parsed = new URL(requestUrl);
+  } catch {
+    return headers;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (host === '127.0.0.1' || host === 'localhost') {
+    return headers;
+  }
+
+  // Strip Electron/app tokens from User-Agent so video platforms serve standard Chrome playback
+  const uaKey = Object.keys(headers).find((k) => k.toLowerCase() === 'user-agent');
+  if (uaKey && headers[uaKey]) {
+    headers[uaKey] = headers[uaKey]
+      .replace(/\s+Electron\/[^\s]+/gi, '')
+      .replace(/\s+adb-video-player\/[^\s]+/gi, '');
+  }
+
+  const isYouTubeHost =
+    host === 'youtube.com' ||
+    host.endsWith('.youtube.com') ||
+    host === 'youtube-nocookie.com' ||
+    host.endsWith('.youtube-nocookie.com');
+  const isYouTubeEmbedPath = isYouTubeHost && parsed.pathname.toLowerCase().startsWith('/embed/');
+  const isKnownEmbedHost =
+    isYouTubeHost ||
+    host === 'vimeo.com' ||
+    host.endsWith('.vimeo.com') ||
+    host === 'dailymotion.com' ||
+    host.endsWith('.dailymotion.com') ||
+    host === 'facebook.com' ||
+    host.endsWith('.facebook.com') ||
+    host === 'tiktok.com' ||
+    host.endsWith('.tiktok.com') ||
+    host === 'instagram.com' ||
+    host.endsWith('.instagram.com') ||
+    host === 'twitch.tv' ||
+    host.endsWith('.twitch.tv') ||
+    host === 'loom.com' ||
+    host.endsWith('.loom.com') ||
+    host === 'streamable.com' ||
+    host.endsWith('.streamable.com') ||
+    host === 'rumble.com' ||
+    host.endsWith('.rumble.com');
+
+  if (!isKnownEmbedHost) {
+    return headers;
+  }
+
+  // Normalize Referer key casing so we never send duplicate headers
+  let existingRef = '';
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === 'referer') {
+      existingRef = headers[key] || '';
+      delete headers[key];
+    }
+  }
+
+  const lowerRef = existingRef.toLowerCase();
+  const isMissingOrLocalRef =
+    !existingRef ||
+    lowerRef.startsWith('file://') ||
+    lowerRef.startsWith('http://127.0.0.1') ||
+    lowerRef.startsWith('http://localhost');
+  const isSelfYouTubeRef =
+    lowerRef.startsWith('https://www.youtube.com') ||
+    lowerRef.startsWith('https://youtube.com') ||
+    lowerRef.startsWith('https://m.youtube.com') ||
+    lowerRef.startsWith('https://www.youtube-nocookie.com') ||
+    lowerRef.startsWith('https://youtu.be');
+
+  if (isYouTubeEmbedPath && (isMissingOrLocalRef || isSelfYouTubeRef)) {
+    headers['Referer'] = APP_EMBED_REFERER;
+  } else if (isMissingOrLocalRef && (resourceType === 'subFrame' || !resourceType || isYouTubeEmbedPath)) {
+    headers['Referer'] = APP_EMBED_REFERER;
+  } else if (existingRef) {
+    headers['Referer'] = existingRef;
+  }
+
+  // Remove opaque Origin: null / file:// sent by packaged Electron file:// windows
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === 'origin') {
+      const val = (headers[key] || '').trim().toLowerCase();
+      if (val === 'null' || val.startsWith('file://')) {
+        delete headers[key];
+      }
+    }
+  }
+
+  return headers;
+}
+
+/**
+ * Pure helper for Electron webRequest.onHeadersReceived to strip frame-blocking
+ * headers (X-Frame-Options & CSP frame-ancestors) on external subframes so Direct Page
+ * mode renders embed-restricted videos inside the player stage.
+ */
+export function stripFrameBlockingHeaders(
+  requestUrl: string,
+  responseHeaders: Record<string, string[]>,
+  resourceType?: string
+): Record<string, string[]> {
+  if (resourceType && resourceType !== 'subFrame') {
+    return responseHeaders;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(requestUrl);
+  } catch {
+    return responseHeaders;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || host === '127.0.0.1' || host === 'localhost') {
+    return responseHeaders;
+  }
+
+  const next: Record<string, string[]> = {};
+  for (const [key, values] of Object.entries(responseHeaders)) {
+    const lower = key.toLowerCase();
+    if (lower === 'x-frame-options') {
+      continue;
+    }
+    if (lower === 'content-security-policy' && Array.isArray(values)) {
+      const cleaned = values
+        .map((v) => v.replace(/frame-ancestors\s+[^;]*(;|$)/gi, '').trim())
+        .filter(Boolean);
+      if (cleaned.length > 0) {
+        next[key] = cleaned;
+      }
+      continue;
+    }
+    next[key] = values;
+  }
+  return next;
+}
 
 /**
  * Safely extracts an embed URL if the user pastes a full <iframe> snippet.
@@ -156,13 +324,17 @@ function resolveYouTube(parsed: URL): ResolvedStream | null {
       autoplay: '1',
       rel: '0',
       modestbranding: '1',
-      playsinline: '1',
-      enablejsapi: '1'
+      playsinline: '1'
     });
     if (startSec > 0) params.set('start', String(startSec));
-    if (listId) params.set('list', listId);
+    if (isEmbeddableYouTubePlaylist(listId)) {
+      params.set('list', listId);
+    }
 
     const embedUrl = `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
+    const directParams = new URLSearchParams({ v: videoId });
+    if (startSec > 0) directParams.set('t', `${startSec}s`);
+    const directUrl = `https://www.youtube.com/watch?${directParams.toString()}`;
     const label = segments[0] === 'shorts' ? 'YouTube Shorts' : segments[0] === 'live' ? 'YouTube Live' : 'YouTube';
     return {
       ok: true,
@@ -171,6 +343,7 @@ function resolveYouTube(parsed: URL): ResolvedStream | null {
       originalUrl: parsed.toString(),
       playbackUrl: embedUrl,
       embedUrl,
+      directUrl,
       reason: `${label} Stream Player`
     };
   }

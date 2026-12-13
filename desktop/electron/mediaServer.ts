@@ -82,11 +82,56 @@ export class LocalMediaServer {
     return `http://127.0.0.1:${this.port}/thumb?token=${this.token}&path=${encodeURIComponent(thumbPath)}`;
   }
 
+  buildEmbedHostUrl(targetUrl: string): string {
+    return `http://127.0.0.1:${this.port}/embed-host?token=${this.token}&src=${encodeURIComponent(targetUrl)}`;
+  }
+
   private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
     const parsed = new URL(req.url || '/', `http://127.0.0.1:${this.port}`);
     if (parsed.searchParams.get('token') !== this.token) {
       res.writeHead(403);
       res.end('Forbidden');
+      return;
+    }
+
+    if (parsed.pathname === '/embed-host') {
+      const targetSrc = (parsed.searchParams.get('src') || '').trim();
+      let validated: URL;
+      try {
+        validated = new URL(targetSrc);
+      } catch {
+        res.writeHead(400);
+        res.end('Invalid stream URL');
+        return;
+      }
+      if (validated.protocol !== 'http:' && validated.protocol !== 'https:') {
+        res.writeHead(400);
+        res.end('Unsupported stream protocol');
+        return;
+      }
+      const escapedSrc = validated
+        .toString()
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden;display:block;}</style>
+</head>
+<body>
+<iframe src="${escapedSrc}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+</body>
+</html>`;
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'strict-origin-when-cross-origin'
+      });
+      res.end(html);
       return;
     }
 

@@ -90,6 +90,16 @@ class CoreLogicTest {
     assertEquals("YouTube", ytStream.platform)
     assertTrue(ytStream.embedUrl!!.contains("youtube.com/embed/dQw4w9WgXcQ"))
 
+    val ytRadio = StreamUrlResolver.resolve("https://www.youtube.com/watch?v=YK5ft2xmyaM&list=RDYK5ft2xmyaM&start_radio=1")
+    assertTrue(ytRadio is StreamResolveOutcome.Success)
+    val ytRadioStream = (ytRadio as StreamResolveOutcome.Success).stream
+    assertTrue(ytRadioStream.embedUrl!!.contains("youtube.com/embed/YK5ft2xmyaM"))
+    assertTrue(!ytRadioStream.embedUrl.contains("list=RD"))
+
+    val ytPlaylist = StreamUrlResolver.resolve("https://www.youtube.com/watch?v=YK5ft2xmyaM&list=PL123456")
+    assertTrue(ytPlaylist is StreamResolveOutcome.Success)
+    assertTrue((ytPlaylist as StreamResolveOutcome.Success).stream.embedUrl!!.contains("list=PL123456"))
+
     val fb = StreamUrlResolver.resolve("https://www.facebook.com/watch/?v=123456789")
     assertTrue(fb is StreamResolveOutcome.Success)
     val fbStream = (fb as StreamResolveOutcome.Success).stream

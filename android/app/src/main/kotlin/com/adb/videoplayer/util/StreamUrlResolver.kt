@@ -23,6 +23,12 @@ object StreamUrlResolver {
   private val iframeSrcRegex = Regex("""\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""", RegexOption.IGNORE_CASE)
   private val directMediaExt = Regex("\\.(mp4|webm|ogv|ogg|m4v|mov|mkv|avi|flv|wmv|m3u8|mpd|mp3|wav|aac|m4a|flac|opus)(\\?.*|#.*)?$", RegexOption.IGNORE_CASE)
   private val ytIdRegex = Regex("^[a-zA-Z0-9_-]{6,20}$")
+  private val nonEmbeddableYtList = Regex("^(RD|LM|LL|WL|FL)", RegexOption.IGNORE_CASE)
+
+  fun isEmbeddableYouTubePlaylist(listId: String?): Boolean {
+    val trimmed = listId?.trim().orEmpty()
+    return trimmed.isNotEmpty() && !nonEmbeddableYtList.containsMatchIn(trimmed)
+  }
 
   fun extractUrl(rawInput: String): String {
     val trimmed = rawInput.trim()
@@ -127,7 +133,7 @@ object StreamUrlResolver {
       if (ytIdRegex.matches(videoId)) {
         val extra = buildString {
           if (startSec > 0) append("&start=$startSec")
-          if (!listId.isNullOrBlank()) append("&list=${encode(listId)}")
+          if (isEmbeddableYouTubePlaylist(listId)) append("&list=${encode(listId!!)}")
         }
         val embed = "https://www.youtube.com/embed/${encode(videoId)}?autoplay=1&rel=0&modestbranding=1&playsinline=1$extra"
         val label = when (segments.firstOrNull()) {

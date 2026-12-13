@@ -16,7 +16,7 @@ import {
 } from './ffmpegService';
 import { LocalMediaServer } from './mediaServer';
 import { AppSettings, DeleteMediaMode, DeleteMediaResult, ImportBatchState, MediaItem, ScanProgressEvent } from '../src/types/models';
-import { resolveStreamUrl } from '../src/utils/streamResolver';
+import { resolveStreamUrl, rewriteEmbedRequestHeaders, stripFrameBlockingHeaders } from '../src/utils/streamResolver';
 import { parseSubtitleContent } from '../src/utils/subtitles';
 
 const USER_DATA_DIR = app.getPath('userData');
@@ -1188,9 +1188,11 @@ function registerIpcHandlers(): void {
           throw new Error(resolved.error);
         }
         if (resolved.mode === 'embed' && resolved.embedUrl) {
+          const directTarget = resolved.directUrl || resolved.originalUrl;
           return {
             url: resolved.playbackUrl,
-            embedUrl: resolved.embedUrl,
+            embedUrl: mediaServer.buildEmbedHostUrl(resolved.embedUrl),
+            directUrl: directTarget ? mediaServer.buildEmbedHostUrl(directTarget) : undefined,
             mode: 'embed',
             platform: resolved.platform,
             originalUrl: resolved.originalUrl,
@@ -1404,17 +1406,27 @@ app.whenReady().then(async () => {
   });
   await mediaServer.start();
 
-  // Ensure embedded YouTube / video players receive a valid HTTPS Referer when loaded from packaged file:// Electron
+  // Ensure embedded YouTube / video players receive a valid non-YouTube HTTPS app Referer
+  // (preventing YouTube Error 152-4 from self-referer spoofing & Error 153 from file://)
+  // and strip frame-blocking headers on external subframes so Direct Page fallback works inside Electron.
   try {
     session.defaultSession.webRequest.onBeforeSendHeaders(
-      { urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.vimeo.com/*', '*://*.dailymotion.com/*'] },
+      { urls: ['http://*/*', 'https://*/*'] },
       (details, callback) => {
-        const headers = { ...details.requestHeaders };
-        const existingRef = headers.Referer || headers.referer || '';
-        if (!existingRef || existingRef.startsWith('file://')) {
-          headers.Referer = 'https://www.youtube.com/';
+        const nextHeaders = rewriteEmbedRequestHeaders(details.url, details.requestHeaders, details.resourceType);
+        callback({ requestHeaders: nextHeaders });
+      }
+    );
+
+    session.defaultSession.webRequest.onHeadersReceived(
+      { urls: ['http://*/*', 'https://*/*'] },
+      (details, callback) => {
+        if (!details.responseHeaders) {
+          callback({});
+          return;
         }
-        callback({ requestHeaders: headers });
+        const nextHeaders = stripFrameBlockingHeaders(details.url, details.responseHeaders, details.resourceType);
+        callback({ responseHeaders: nextHeaders });
       }
     );
   } catch {
