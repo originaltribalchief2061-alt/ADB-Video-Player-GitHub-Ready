@@ -1,16 +1,19 @@
 import crypto from 'node:crypto';
 import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDebBuffer, createTarGzBuffer, inspectTarGzEntries, parseDebMembers } from './debArchive.mjs';
 import { ensureIcons } from './ensure-icons.mjs';
 
+const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const RELEASE_DIR = path.join(ROOT_DIR, 'release');
 const LINUX_UNPACKED = path.join(RELEASE_DIR, 'linux-unpacked');
-const TEMPLATES_DIR = path.join(ROOT_DIR, 'node_modules', 'app-builder-lib', 'templates', 'linux');
+const TEMPLATES_DIR = path.join(path.dirname(require.resolve('app-builder-lib/package.json')), 'templates', 'linux');
+const ELECTRON_BUILDER_CLI = path.join(path.dirname(require.resolve('electron-builder/package.json')), 'cli.js');
 
 function runNode(scriptPath, args = [], extraEnv = {}) {
   execFileSync(process.execPath, [scriptPath, ...args], {
@@ -51,15 +54,17 @@ function renderTemplate(tplName, vars) {
 }
 
 function ensureLinuxFfmpeg() {
-  const ffmpegLinux = path.join(ROOT_DIR, 'node_modules', 'ffmpeg-static', 'ffmpeg');
+  const ffmpegPkgDir = path.dirname(require.resolve('ffmpeg-static/package.json'));
+  const ffprobePkgDir = path.dirname(require.resolve('ffprobe-static/package.json'));
+  const ffmpegLinux = path.join(ffmpegPkgDir, 'ffmpeg');
   if (!fs.existsSync(ffmpegLinux) || !isElfBinary(ffmpegLinux)) {
     console.log('[deb] Downloading static Linux x64 ffmpeg binary...');
-    runNode(path.join(ROOT_DIR, 'node_modules', 'ffmpeg-static', 'install.js'), [], {
+    runNode(path.join(ffmpegPkgDir, 'install.js'), [], {
       npm_config_platform: 'linux',
       npm_config_arch: 'x64'
     });
   }
-  const ffprobeLinux = path.join(ROOT_DIR, 'node_modules', 'ffprobe-static', 'bin', 'linux', 'x64', 'ffprobe');
+  const ffprobeLinux = path.join(ffprobePkgDir, 'bin', 'linux', 'x64', 'ffprobe');
   if (!fs.existsSync(ffmpegLinux) || !isElfBinary(ffmpegLinux)) {
     throw new Error('Linux x64 ffmpeg ELF binary is missing or invalid');
   }
@@ -143,7 +148,7 @@ function main() {
   console.log('[deb] Packaging Linux x64 Electron directory...');
   fs.rmSync(LINUX_UNPACKED, { recursive: true, force: true });
   runNode(
-    path.join(ROOT_DIR, 'node_modules', 'electron-builder', 'cli.js'),
+    ELECTRON_BUILDER_CLI,
     ['--linux', 'dir'],
     { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
   );

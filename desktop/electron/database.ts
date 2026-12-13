@@ -20,9 +20,19 @@ function resolveSqlWasmPath(): string {
   const candidates = [
     path.join(process.resourcesPath || '', 'app.asar.unpacked', 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
     path.join(__dirname, '..', '..', 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
-    path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm')
+    path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
+    path.join(process.cwd(), '..', 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm')
   ];
-  return candidates.find((p) => fs.existsSync(p)) || candidates[1];
+  try {
+    const resolved = require.resolve('sql.js/dist/sql-wasm.wasm');
+    candidates.push(resolved);
+    if (resolved.includes('app.asar') && !resolved.includes('app.asar.unpacked')) {
+      candidates.unshift(resolved.replace('app.asar', 'app.asar.unpacked'));
+    }
+  } catch {
+    // Fallback to static candidate paths
+  }
+  return candidates.find((p) => p && fs.existsSync(p)) || candidates[1];
 }
 
 function nowIso(): string {

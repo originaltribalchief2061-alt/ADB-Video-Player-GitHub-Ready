@@ -133,7 +133,7 @@ test('SQLite v2 migration backup, saved_queues, import_jobs, clearPlaylistEntrie
   fs.writeFileSync(diskVideo, 'video-bytes-v1');
 
   // Create a legacy v0 SQLite database before opening with AdbDatabase
-  const wasmPath = path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+  const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
   const SQL = await initSqlJs({ locateFile: () => wasmPath });
   const legacyDb = new SQL.Database();
   legacyDb.run(`

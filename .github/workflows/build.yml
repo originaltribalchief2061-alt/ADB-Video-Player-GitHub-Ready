@@ -160,11 +160,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          Remove-Item -Force -ErrorAction SilentlyContinue ../package.json, ../package-lock.json
           npm install --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm install --save --no-audit --no-fund ffmpeg-static@5.3.0 ffprobe-static@3.1.0 sql.js@1.13.0
+          npm install --save --save-exact --no-audit --no-fund ffmpeg-static@5.3.0 ffprobe-static@3.1.0 sql.js@1.13.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm install --save-dev --no-audit --no-fund electron@36.2.1 electron-builder@26.0.12 @types/sql.js@1.4.9
+          npm install --save-dev --save-exact --no-audit --no-fund electron@36.2.1 electron-builder@26.0.12 @types/sql.js@1.4.9
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compile Electron & run desktop tests
@@ -213,9 +214,11 @@ jobs:
 
       - name: Install desktop & Electron build dependencies
         run: |
+          set -euo pipefail
+          rm -f ../package.json ../package-lock.json
           npm install --no-audit --no-fund
-          npm install --save --no-audit --no-fund ffmpeg-static@5.3.0 ffprobe-static@3.1.0 sql.js@1.13.0
-          npm install --save-dev --no-audit --no-fund electron@36.2.1 electron-builder@26.0.12 @types/sql.js@1.4.9
+          npm install --save --save-exact --no-audit --no-fund ffmpeg-static@5.3.0 ffprobe-static@3.1.0 sql.js@1.13.0
+          npm install --save-dev --save-exact --no-audit --no-fund electron@36.2.1 electron-builder@26.0.12 @types/sql.js@1.4.9
 
       - name: Compile Electron & run desktop tests
         run: npm run test:desktop
