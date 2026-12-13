@@ -155,7 +155,7 @@ function createBmpDibForIco(size) {
   header.writeUInt16LE(1, 12); // biPlanes
   header.writeUInt16LE(32, 14); // biBitCount
   header.writeUInt32LE(0, 16); // biCompression = BI_RGB
-  header.writeUInt32LE(size * size * 4, 20); // biSizeImage
+  header.writeUInt32LE(0, 20); // biSizeImage = 0 (Win32 spec for BI_RGB DIBs)
 
   const xorMask = Buffer.alloc(size * size * 4);
   for (let y = 0; y < size; y++) {
@@ -186,14 +186,11 @@ function createBmpDibForIco(size) {
 }
 
 export function createIcoBuffer() {
-  // Include 256x256 PNG + classic 64/48/32/16 BMP DIB entries for full Windows & NSIS compatibility
-  const images = [
-    { size: 256, data: createPngBuffer(256) },
-    { size: 64, data: createBmpDibForIco(64) },
-    { size: 48, data: createBmpDibForIco(48) },
-    { size: 32, data: createBmpDibForIco(32) },
-    { size: 16, data: createBmpDibForIco(16) }
-  ];
+  // Pure uncompressed 32-bit BMP DIB entries (256/64/48/32/16) for universal Windows & NSIS makensis compatibility
+  const images = [256, 64, 48, 32, 16].map((size) => ({
+    size,
+    data: createBmpDibForIco(size)
+  }));
 
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0); // reserved
@@ -231,24 +228,31 @@ function hasValidPng(filePath) {
 function hasValidIco(filePath) {
   try {
     const buf = fs.readFileSync(filePath);
-    return buf.length > 64 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00;
+    if (buf.length < 64 || buf[0] !== 0x00 || buf[1] !== 0x00 || buf[2] !== 0x01 || buf[3] !== 0x00) {
+      return false;
+    }
+    const count = buf.readUInt16LE(4);
+    if (count < 1 || buf.length < 6 + count * 16) return false;
+    // Ensure first entry is a standard BMP DIB (header size 40), not PNG-compressed
+    const firstOffset = buf.readUInt32LE(6 + 12);
+    return firstOffset + 4 <= buf.length && buf.readUInt32LE(firstOffset) === 40;
   } catch {
     return false;
   }
 }
 
-export function ensureIcons() {
+export function ensureIcons(force = false) {
   fs.mkdirSync(BUILD_DIR, { recursive: true });
-  if (!hasValidPng(PNG_PATH)) {
+  if (force || !hasValidPng(PNG_PATH)) {
     fs.writeFileSync(PNG_PATH, createPngBuffer(512));
     console.log(`[icons] Generated ${PNG_PATH} (512x512 PNG)`);
   }
-  if (!hasValidIco(ICO_PATH)) {
+  if (force || !hasValidIco(ICO_PATH)) {
     fs.writeFileSync(ICO_PATH, createIcoBuffer());
-    console.log(`[icons] Generated ${ICO_PATH} (multi-size Windows ICO)`);
+    console.log(`[icons] Generated ${ICO_PATH} (multi-size BMP-DIB Windows ICO)`);
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  ensureIcons();
+  ensureIcons(process.argv.includes('--force'));
 }
