@@ -10,33 +10,28 @@
   "license": "MIT",
   "main": "dist-electron/electron/main.js",
   "scripts": {
-    "dev:vite": "vite",
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "dev:vite": "vite --host 0.0.0.0 --port 3000",
     "build:vite": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
-    "build": "npm run build:vite && npm run build:electron",
-    "start": "npm run build && electron .",
-    "pack": "npm run build && electron-builder --dir",
-    "pack:linux": "npm run build && electron-builder --linux dir",
-    "dist:win": "npm run build && electron-builder --win",
+    "build": "vite build",
+    "lint": "tsc --noEmit",
+    "test": "tsc --noEmit",
+    "test:desktop": "tsc --noEmit && tsc -p tsconfig.electron.json && node --test tests/*.test.mjs",
+    "dist:win": "npm run build:vite && npm run build:electron && electron-builder --win",
     "dist:deb": "node scripts/build-deb.mjs",
-    "test": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit && node --test tests/*.test.mjs"
+    "dist:web": "node scripts/build-web.mjs"
   },
   "dependencies": {
-    "ffmpeg-static": "^5.3.0",
-    "ffprobe-static": "^3.1.0",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "sql.js": "^1.13.0"
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "@types/sql.js": "^1.4.9",
     "@vitejs/plugin-react": "^4.4.1",
-    "electron": "^36.2.1",
-    "electron-builder": "^26.0.12",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"
   },

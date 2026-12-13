@@ -22,6 +22,8 @@ import com.adb.videoplayer.model.RepeatMode
 import com.adb.videoplayer.model.SubtitleCue
 import com.adb.videoplayer.model.TrackOption
 import com.adb.videoplayer.util.Formatters
+import com.adb.videoplayer.util.StreamResolveOutcome
+import com.adb.videoplayer.util.StreamUrlResolver
 import com.adb.videoplayer.util.SubtitleParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -37,6 +39,8 @@ data class PlaybackUiState(
   val activeMedia: MediaItem? = null,
   val activePlaylistId: String? = null,
   val networkStreamUrl: String? = null,
+  val streamEmbedUrl: String? = null,
+  val streamPlatform: String? = null,
   val isPlaying: Boolean = false,
   val isBuffering: Boolean = false,
   val positionMs: Long = 0L,
@@ -154,6 +158,8 @@ class PlaybackController(
         activeMedia = media,
         activePlaylistId = playlistId,
         networkStreamUrl = null,
+        streamEmbedUrl = null,
+        streamPlatform = null,
         pointAMs = null,
         pointBMs = null,
         playbackSpeed = cfg.defaultSpeed,
@@ -177,27 +183,65 @@ class PlaybackController(
     onSaveProgress(media.id, resumeMs, media.durationMs, true, playlistId)
   }
 
-  fun playNetworkStream(url: String) {
+  fun playNetworkStream(rawUrl: String): String? {
     val cfg = settingsProvider()
+    val outcome = StreamUrlResolver.resolve(rawUrl)
+    if (outcome is StreamResolveOutcome.Error) {
+      _state.update { it.copy(errorMessage = outcome.message) }
+      return outcome.message
+    }
+    val resolved = (outcome as StreamResolveOutcome.Success).stream
+
+    if (resolved.isEmbed && resolved.embedUrl != null) {
+      player.stop()
+      player.clearMediaItems()
+      _state.update {
+        it.copy(
+          activeMedia = null,
+          activePlaylistId = null,
+          networkStreamUrl = resolved.originalUrl,
+          streamEmbedUrl = resolved.embedUrl,
+          streamPlatform = resolved.platform,
+          isPlaying = true,
+          isBuffering = false,
+          positionMs = 0L,
+          durationMs = 0L,
+          pointAMs = null,
+          pointBMs = null,
+          playbackSpeed = cfg.defaultSpeed,
+          errorMessage = null,
+          externalSubCues = emptyList(),
+          activeExternalSubName = null,
+          embeddedSubLines = emptyList()
+        )
+      }
+      showOsd("Streaming ${resolved.platform}")
+      return null
+    }
+
     _state.update {
       it.copy(
         activeMedia = null,
         activePlaylistId = null,
-        networkStreamUrl = url,
+        networkStreamUrl = resolved.originalUrl,
+        streamEmbedUrl = null,
+        streamPlatform = resolved.platform,
         pointAMs = null,
         pointBMs = null,
         playbackSpeed = cfg.defaultSpeed,
         errorMessage = null,
         externalSubCues = emptyList(),
-        activeExternalSubName = null
+        activeExternalSubName = null,
+        embeddedSubLines = emptyList()
       )
     }
-    player.setMediaItem(Media3Item.fromUri(url))
+    player.setMediaItem(Media3Item.fromUri(resolved.playbackUrl))
     player.playbackParameters = PlaybackParameters(cfg.defaultSpeed)
     applyCustomization(cfg)
     player.prepare()
     player.playWhenReady = true
-    showOsd("Streaming Network URL")
+    showOsd("Streaming ${resolved.platform}")
+    return null
   }
 
   fun togglePlayPause() {
@@ -232,8 +276,7 @@ class PlaybackController(
   fun skipSeconds(deltaSec: Int) {
     if (player.mediaItemCount == 0) return
     val target = player.currentPosition + (deltaSec * 1000L)
-    val sign = if (deltaSec >= 0) "+" else ""
-    seekTo(target, "$sign${deltaSec}s")
+    seekTo(target, null)
   }
 
   fun stepFrame(direction: Int) {

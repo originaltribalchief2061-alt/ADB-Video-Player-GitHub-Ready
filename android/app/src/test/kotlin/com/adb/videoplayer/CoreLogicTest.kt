@@ -7,6 +7,8 @@ import com.adb.videoplayer.model.CustomizationSettings
 import com.adb.videoplayer.player.BuiltInEqPresets
 import com.adb.videoplayer.util.ColorUtils
 import com.adb.videoplayer.util.Formatters
+import com.adb.videoplayer.util.StreamResolveOutcome
+import com.adb.videoplayer.util.StreamUrlResolver
 import com.adb.videoplayer.util.SubtitleParser
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
@@ -77,5 +79,28 @@ class CoreLogicTest {
     val rock = BuiltInEqPresets.PRESETS["Rock"]!!
     val sampled = BuiltInEqPresets.sampleBandDb(910, rock)
     assertTrue(sampled in -12f..12f)
+  }
+
+  @Test
+  fun streamUrlResolverHandlesPlatformsAndBlocksUnsafeSchemes() {
+    val yt = StreamUrlResolver.resolve("https://youtu.be/dQw4w9WgXcQ?t=45")
+    assertTrue(yt is StreamResolveOutcome.Success)
+    val ytStream = (yt as StreamResolveOutcome.Success).stream
+    assertTrue(ytStream.isEmbed)
+    assertEquals("YouTube", ytStream.platform)
+    assertTrue(ytStream.embedUrl!!.contains("youtube.com/embed/dQw4w9WgXcQ"))
+
+    val fb = StreamUrlResolver.resolve("https://www.facebook.com/watch/?v=123456789")
+    assertTrue(fb is StreamResolveOutcome.Success)
+    val fbStream = (fb as StreamResolveOutcome.Success).stream
+    assertTrue(fbStream.isEmbed)
+    assertTrue(fbStream.embedUrl!!.contains("facebook.com/plugins/video.php"))
+
+    val mp4 = StreamUrlResolver.resolve("https://example.com/movie.mp4")
+    assertTrue(mp4 is StreamResolveOutcome.Success)
+    assertTrue(!(mp4 as StreamResolveOutcome.Success).stream.isEmbed)
+
+    val unsafe = StreamUrlResolver.resolve("javascript:alert(1)")
+    assertTrue(unsafe is StreamResolveOutcome.Error)
   }
 }

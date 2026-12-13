@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -16,6 +16,7 @@ import {
 } from './ffmpegService';
 import { LocalMediaServer } from './mediaServer';
 import { AppSettings, DeleteMediaMode, DeleteMediaResult, ImportBatchState, MediaItem, ScanProgressEvent } from '../src/types/models';
+import { resolveStreamUrl } from '../src/utils/streamResolver';
 import { parseSubtitleContent } from '../src/utils/subtitles';
 
 const USER_DATA_DIR = app.getPath('userData');
@@ -161,7 +162,144 @@ async function runPool<T>(items: T[], concurrency: number, worker: (item: T, ind
   await Promise.all(runners);
 }
 
+const backgroundEnrichQueue = new Set<string>();
+let backgroundEnrichRunning = false;
+
+function scheduleBackgroundEnrich(filePaths: string[], generateThumbs = true): void {
+  for (const fp of filePaths) {
+    backgroundEnrichQueue.add(path.resolve(fp));
+  }
+  if (backgroundEnrichRunning || backgroundEnrichQueue.size === 0) return;
+  backgroundEnrichRunning = true;
+
+  void (async () => {
+    try {
+      while (backgroundEnrichQueue.size > 0) {
+        const batch = Array.from(backgroundEnrichQueue);
+        backgroundEnrichQueue.clear();
+        const total = batch.length;
+        let processed = 0;
+
+        emitScanProgress({ phase: 'probing', processed: 0, total });
+        await runPool(batch, 6, async (filePath) => {
+          try {
+            const stat = await fs.promises.stat(filePath);
+            if (!stat.isFile()) return;
+            const existing = db.getMediaByPath(filePath);
+            if (
+              existing &&
+              existing.fileSize === stat.size &&
+              existing.durationSec > 0 &&
+              (!generateThumbs || (existing.thumbnailPath && fs.existsSync(existing.thumbnailPath)))
+            ) {
+              return;
+            }
+            const probe = await probeMediaFile(filePath);
+            let thumbOut: string | null = existing?.thumbnailPath || null;
+            if (generateThumbs && (!thumbOut || !fs.existsSync(thumbOut))) {
+              const hash = crypto.createHash('md5').update(filePath.toLowerCase()).digest('hex');
+              const candidate = path.join(thumbnailsDir, `${hash}.jpg`);
+              const ok = await generateVideoThumbnail(filePath, candidate, probe.durationSec);
+              if (ok) thumbOut = candidate;
+            }
+            db.upsertMediaItem({
+              filePath,
+              fileName: path.basename(filePath),
+              fileSize: stat.size,
+              durationSec: probe.durationSec,
+              width: probe.width,
+              height: probe.height,
+              fps: probe.fps,
+              videoCodec: probe.videoCodec,
+              audioCodec: probe.audioCodec,
+              bitrate: probe.bitrate,
+              thumbnailPath: thumbOut,
+              audioTracks: probe.audioTracks,
+              subtitleTracks: probe.subtitleTracks,
+              isMissing: false
+            });
+          } catch {
+            // Skip unreadable media during background enrichment
+          } finally {
+            processed++;
+            if (processed === total || processed % 4 === 0) {
+              emitScanProgress({ phase: 'probing', processed, total, currentFile: path.basename(filePath) });
+            }
+          }
+        });
+        db.flushSync();
+        emitScanProgress({ phase: 'done', processed: total, total });
+      }
+    } finally {
+      backgroundEnrichRunning = false;
+    }
+  })();
+}
+
+async function fastIngestVideoFiles(filePaths: string[], generateThumbs = true): Promise<MediaItem[]> {
+  const exts = getSupportedExts();
+  const uniquePaths = Array.from(new Set(filePaths.map((p) => path.resolve(p))));
+  if (!uniquePaths.length) return [];
+
+  const statResults: Array<{ filePath: string; size: number }> = [];
+  await runPool(uniquePaths, 16, async (filePath) => {
+    try {
+      if (!exts.has(path.extname(filePath).toLowerCase())) return;
+      const stat = await fs.promises.stat(filePath);
+      if (stat.isFile()) {
+        statResults.push({ filePath, size: stat.size });
+      }
+    } catch {
+      // Skip missing or inaccessible files
+    }
+  });
+
+  if (!statResults.length) return [];
+
+  const toEnrich: string[] = [];
+  const results = db.withTransaction(() => {
+    const out: MediaItem[] = [];
+    for (const { filePath, size } of statResults) {
+      const existing = db.getMediaByPath(filePath);
+      if (existing && existing.fileSize === size && !existing.isMissing) {
+        out.push(existing);
+        if (existing.durationSec <= 0 || (generateThumbs && (!existing.thumbnailPath || !fs.existsSync(existing.thumbnailPath)))) {
+          toEnrich.push(filePath);
+        }
+        continue;
+      }
+      const saved = db.upsertMediaItem({
+        filePath,
+        fileName: path.basename(filePath),
+        fileSize: size,
+        durationSec: existing?.durationSec || 0,
+        width: existing?.width || 0,
+        height: existing?.height || 0,
+        fps: existing?.fps || 0,
+        videoCodec: existing?.videoCodec || '',
+        audioCodec: existing?.audioCodec || '',
+        bitrate: existing?.bitrate || 0,
+        thumbnailPath: existing?.thumbnailPath || null,
+        audioTracks: existing?.audioTracks || [],
+        subtitleTracks: existing?.subtitleTracks || [],
+        isMissing: false
+      });
+      out.push(saved);
+      toEnrich.push(filePath);
+    }
+    return out;
+  });
+
+  if (toEnrich.length > 0) {
+    scheduleBackgroundEnrich(toEnrich, generateThumbs);
+  }
+  return results;
+}
+
 async function ingestVideoFiles(filePaths: string[], generateThumbs = true, minDurationSec = 0): Promise<MediaItem[]> {
+  if (minDurationSec <= 0) {
+    return fastIngestVideoFiles(filePaths, generateThumbs);
+  }
   const exts = getSupportedExts();
   const validPaths = Array.from(new Set(filePaths))
     .map((p) => path.resolve(p))
@@ -182,13 +320,12 @@ async function ingestVideoFiles(filePaths: string[], generateThumbs = true, minD
 
   emitScanProgress({ phase: 'probing', processed: 0, total });
 
-  await runPool(validPaths, 3, async (filePath) => {
-    const stat = fs.statSync(filePath);
+  await runPool(validPaths, 6, async (filePath) => {
+    const stat = await fs.promises.stat(filePath);
     const existing = db.getMediaByPath(filePath);
 
-    // Skip re-probing if unchanged on disk and already probed
     if (existing && existing.fileSize === stat.size && existing.durationSec > 0 && !existing.isMissing) {
-      if (minDurationSec <= 0 || existing.durationSec >= minDurationSec) {
+      if (existing.durationSec >= minDurationSec) {
         results.push(existing);
       }
       processed++;
@@ -197,7 +334,7 @@ async function ingestVideoFiles(filePaths: string[], generateThumbs = true, minD
     }
 
     const probe = await probeMediaFile(filePath);
-    if (minDurationSec > 0 && probe.durationSec > 0 && probe.durationSec < minDurationSec) {
+    if (probe.durationSec > 0 && probe.durationSec < minDurationSec) {
       processed++;
       emitScanProgress({ phase: 'probing', processed, total, currentFile: path.basename(filePath) });
       return;
@@ -292,6 +429,14 @@ async function createMainWindow(): Promise<void> {
   });
 
   mainWindow.setMenuBarVisibility(false);
+
+  // Open popups from embedded video players (e.g. "Watch on YouTube") safely in OS browser only for HTTP/HTTPS
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
@@ -453,8 +598,8 @@ function registerIpcHandlers(): void {
       }
     }
 
-    const mediaItems = await ingestVideoFiles(expandedPaths, settings.hardware.autoGenerateThumbnails);
-    const created = mediaItems.map((m) => db.addEntryToPlaylist(playlistId, folderId, m.id));
+    const mediaItems = await fastIngestVideoFiles(expandedPaths, settings.hardware.autoGenerateThumbnails);
+    const created = db.withTransaction(() => mediaItems.map((m) => db.addEntryToPlaylist(playlistId, folderId, m.id)));
     return created.map((entry) => ({ ...entry, media: hydrateMediaItem(entry.media) }));
   });
 
@@ -493,19 +638,21 @@ function registerIpcHandlers(): void {
         }
       }
 
-      const ingested = await ingestVideoFiles(
+      const ingested = await fastIngestVideoFiles(
         folderFilePairs.map((p) => p.filePath),
         settings.hardware.autoGenerateThumbnails
       );
       const mediaByPath = new Map(ingested.map((m) => [m.filePath.toLowerCase(), m]));
 
-      for (const pair of folderFilePairs) {
-        const media = mediaByPath.get(path.resolve(pair.filePath).toLowerCase());
-        if (media) {
-          db.addEntryToPlaylist(playlistId, pair.targetFolderId, media.id);
-          importedCount++;
+      db.withTransaction(() => {
+        for (const pair of folderFilePairs) {
+          const media = mediaByPath.get(path.resolve(pair.filePath).toLowerCase());
+          if (media) {
+            db.addEntryToPlaylist(playlistId, pair.targetFolderId, media.id);
+            importedCount++;
+          }
         }
-      }
+      });
 
       return { importedCount, foldersCreated };
     }
@@ -638,43 +785,69 @@ function registerIpcHandlers(): void {
     };
     emitImportProgress();
 
+    const validItems: Array<{ resolved: string; folderId: string | null; size: number }> = [];
     for (const item of items) {
       if (importCancelled) break;
       await waitIfImportPaused();
       if (importCancelled) break;
-
       const resolved = path.resolve(item.filePath);
-      importState.currentFile = path.basename(resolved);
-      emitImportProgress();
-
       try {
-        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
-          throw new Error('File does not exist or is unreadable');
-        }
+        const stat = await fs.promises.stat(resolved);
+        if (!stat.isFile()) throw new Error('File does not exist or is unreadable');
         const ext = path.extname(resolved).toLowerCase();
-        if (!exts.has(ext)) {
-          throw new Error(`Unsupported format (${ext || 'unknown'})`);
-        }
-
-        const ingested = await ingestVideoFiles([resolved], settings.hardware.autoGenerateThumbnails);
-        if (ingested[0]) {
-          if (playlistId) {
-            db.addEntryToPlaylist(playlistId, item.folderId, ingested[0].id);
-          }
-          importState.importedCount += 1;
-        } else {
-          throw new Error('Could not parse media metadata');
-        }
+        if (!exts.has(ext)) throw new Error(`Unsupported format (${ext || 'unknown'})`);
+        validItems.push({ resolved, folderId: item.folderId, size: stat.size });
       } catch (err) {
         importState.failedCount += 1;
+        importState.processed += 1;
         importState.failedItems.push({
           path: resolved,
           reason: err instanceof Error ? err.message : 'Import error'
         });
       }
+    }
 
-      importState.processed += 1;
+    if (validItems.length > 0 && !importCancelled) {
+      const toEnrich: string[] = [];
+      db.withTransaction(() => {
+        for (const vi of validItems) {
+          const existing = db.getMediaByPath(vi.resolved);
+          const media =
+            existing && existing.fileSize === vi.size && !existing.isMissing
+              ? existing
+              : db.upsertMediaItem({
+                  filePath: vi.resolved,
+                  fileName: path.basename(vi.resolved),
+                  fileSize: vi.size,
+                  durationSec: existing?.durationSec || 0,
+                  width: existing?.width || 0,
+                  height: existing?.height || 0,
+                  fps: existing?.fps || 0,
+                  videoCodec: existing?.videoCodec || '',
+                  audioCodec: existing?.audioCodec || '',
+                  bitrate: existing?.bitrate || 0,
+                  thumbnailPath: existing?.thumbnailPath || null,
+                  audioTracks: existing?.audioTracks || [],
+                  subtitleTracks: existing?.subtitleTracks || [],
+                  isMissing: false
+                });
+          if (playlistId) {
+            db.addEntryToPlaylist(playlistId, vi.folderId, media.id);
+          }
+          if (
+            media.durationSec <= 0 ||
+            (settings.hardware.autoGenerateThumbnails && (!media.thumbnailPath || !fs.existsSync(media.thumbnailPath)))
+          ) {
+            toEnrich.push(vi.resolved);
+          }
+          importState.importedCount += 1;
+          importState.processed += 1;
+        }
+      });
       emitImportProgress();
+      if (toEnrich.length > 0) {
+        scheduleBackgroundEnrich(toEnrich, settings.hardware.autoGenerateThumbnails);
+      }
     }
 
     const finalStatus: 'completed' | 'failed' | 'canceled' = importCancelled
@@ -1010,19 +1183,36 @@ function registerIpcHandlers(): void {
       const startSec = Number(input.startSec || 0);
 
       if (input.networkUrl) {
-        const lower = input.networkUrl.toLowerCase();
-        if (/^https?:\/\//i.test(input.networkUrl) && (lower.includes('.mp4') || lower.includes('.webm') || lower.includes('.m3u8'))) {
+        const resolved = resolveStreamUrl(input.networkUrl, 'localhost');
+        if (!resolved.ok) {
+          throw new Error(resolved.error);
+        }
+        if (resolved.mode === 'embed' && resolved.embedUrl) {
           return {
-            url: input.networkUrl,
-            mode: 'network',
+            url: resolved.playbackUrl,
+            embedUrl: resolved.embedUrl,
+            mode: 'embed',
+            platform: resolved.platform,
+            originalUrl: resolved.originalUrl,
             durationSec: 0,
             startOffsetSec: 0,
-            reason: 'Direct network stream'
+            reason: resolved.reason
+          };
+        }
+        if (resolved.mode === 'network') {
+          return {
+            url: resolved.playbackUrl,
+            mode: 'network',
+            platform: resolved.platform,
+            originalUrl: resolved.originalUrl,
+            durationSec: 0,
+            startOffsetSec: 0,
+            reason: resolved.reason
           };
         }
         return {
           url: mediaServer.buildTranscodeUrl({
-            input: input.networkUrl,
+            input: resolved.playbackUrl,
             videoCodec: '',
             audioCodec: '',
             audioStreamIndex: audioIdx,
@@ -1030,9 +1220,11 @@ function registerIpcHandlers(): void {
             forceTranscode: true
           }),
           mode: 'transcode',
+          platform: resolved.platform,
+          originalUrl: resolved.originalUrl,
           durationSec: 0,
           startOffsetSec: startSec,
-          reason: 'FFmpeg network stream bridge'
+          reason: resolved.reason
         };
       }
 
@@ -1211,6 +1403,23 @@ app.whenReady().then(async () => {
     return { hwAccel: s.hardware.hardwareAcceleration, threads: s.hardware.ffmpegThreads };
   });
   await mediaServer.start();
+
+  // Ensure embedded YouTube / video players receive a valid HTTPS Referer when loaded from packaged file:// Electron
+  try {
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      { urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.vimeo.com/*', '*://*.dailymotion.com/*'] },
+      (details, callback) => {
+        const headers = { ...details.requestHeaders };
+        const existingRef = headers.Referer || headers.referer || '';
+        if (!existingRef || existingRef.startsWith('file://')) {
+          headers.Referer = 'https://www.youtube.com/';
+        }
+        callback({ requestHeaders: headers });
+      }
+    );
+  } catch {
+    // Ignore header hook failure
+  }
 
   registerIpcHandlers();
   await createMainWindow();

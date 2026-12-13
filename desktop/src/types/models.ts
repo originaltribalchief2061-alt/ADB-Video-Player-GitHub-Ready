@@ -202,6 +202,19 @@ export interface DeleteMediaResult {
   failedDiskPaths: Array<{ path: string; reason: string }>;
 }
 
+export interface ScreenPanelVisibility {
+  showLeftPanel: boolean;
+  showRightPanel: boolean;
+  showBottomBar: boolean;
+  showWindowNavBar: boolean;
+}
+
+export interface NavigationLayoutState {
+  hiddenScreens: ScreenId[];
+  showTopNav: boolean;
+  panelsByScreen: Record<ScreenId, ScreenPanelVisibility>;
+}
+
 export interface AppSettings {
   general: {
     language: string;
@@ -288,6 +301,7 @@ export interface AppSettings {
     showTooltips: boolean;
     layoutStyle: 'modern' | 'classic';
     defaultStartScreen: ScreenId;
+    navigationLayout?: NavigationLayoutState;
   };
   hardware: {
     hardwareAcceleration: boolean;
@@ -314,10 +328,13 @@ export interface ScanProgressEvent {
 
 export interface StreamSourceResult {
   url: string;
-  mode: 'direct' | 'remux' | 'transcode' | 'network';
+  mode: 'direct' | 'remux' | 'transcode' | 'network' | 'embed';
   durationSec: number;
   startOffsetSec: number;
   reason: string;
+  embedUrl?: string;
+  platform?: string;
+  originalUrl?: string;
 }
 
 export interface AdbDesktopApi {

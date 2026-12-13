@@ -20,7 +20,7 @@ function runNode(scriptPath, args = [], extraEnv = {}) {
 }
 
 function runNpmBuild() {
-  execSync('npm run build', {
+  execSync('npm run build:vite && npm run build:electron', {
     cwd: ROOT_DIR,
     stdio: 'inherit',
     env: { ...process.env }
@@ -216,7 +216,7 @@ function main() {
     'Architecture: amd64',
     `Maintainer: ${maintainer}`,
     `Installed-Size: ${installedSizeKiB}`,
-    'Depends: libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0',
+    'Depends: libgtk-3-0 | libgtk-3-0t64, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0 | libatspi2.0-0t64, libuuid1, libsecret-1-0',
     'Recommends: libappindicator3-1',
     'Section: video',
     'Priority: optional',

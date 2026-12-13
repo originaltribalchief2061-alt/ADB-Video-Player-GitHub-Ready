@@ -1,11 +1,16 @@
 package com.adb.videoplayer.ui.screens
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.view.TextureView
 import android.view.View
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -138,13 +143,15 @@ fun PlayerScreen(
   onAdjustVolumeDelta: (Float) -> Unit,
   onOpenFiles: () -> Unit,
   onOpenStreamUrl: () -> Unit,
-  onOpenEqualizer: () -> Unit
+  onOpenEqualizer: () -> Unit,
+  onStopStream: () -> Unit = {}
 ) {
   val tokens = LocalAdbTokens.current
   val cfg = uiState.settings
   val adj = uiState.videoAdjustments
   val activeMedia = playbackState.activeMedia
-  val hasVideo = activeMedia != null || playbackState.networkStreamUrl != null
+  val isEmbedStream = !playbackState.streamEmbedUrl.isNullOrBlank()
+  val hasVideo = activeMedia != null || playbackState.networkStreamUrl != null || isEmbedStream
 
   var controlsVisible by remember { mutableStateOf(true) }
   var interactionNonce by remember { mutableStateOf(0) }
@@ -181,6 +188,93 @@ fun PlayerScreen(
     }
   }
   val activeSubLines = if (externalLines.isNotEmpty()) externalLines else if (cfg.subtitlesEnabled) playbackState.embeddedSubLines else emptyList()
+
+  if (isEmbedStream && playbackState.streamEmbedUrl != null) {
+    val embedUrl = playbackState.streamEmbedUrl
+    val platformLabel = playbackState.streamPlatform ?: "Web Stream"
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(Color.Black)
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(Color(0xEE0D0F16))
+          .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        BadgeChip(text = platformLabel, highlighted = true)
+        Text(
+          text = playbackState.networkStreamUrl ?: embedUrl,
+          color = Color.LightGray,
+          fontSize = 11.sp,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f)
+        )
+        TextButton(
+          onClick = onOpenStreamUrl,
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+          Text("Stream", color = tokens.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(30.dp)) {
+          Icon(
+            imageVector = if (uiState.isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+            contentDescription = "Fullscreen",
+            tint = Color.White,
+            modifier = Modifier.size(18.dp)
+          )
+        }
+        TextButton(
+          onClick = onStopStream,
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+          Text("Stop", color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+      }
+
+      AndroidView(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth()
+          .background(Color.Black),
+        factory = { ctx: Context ->
+          @SuppressLint("SetJavaScriptEnabled")
+          WebView(ctx).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+              override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val scheme = request?.url?.scheme?.lowercase() ?: return true
+                return scheme != "http" && scheme != "https"
+              }
+            }
+            tag = embedUrl
+            val headers = mapOf("Referer" to "https://www.youtube.com/")
+            loadUrl(embedUrl, headers)
+          }
+        },
+        update = { wv ->
+          if (wv.tag != embedUrl) {
+            wv.tag = embedUrl
+            val headers = mapOf("Referer" to "https://www.youtube.com/")
+            wv.loadUrl(embedUrl, headers)
+          }
+        }
+      )
+    }
+    return
+  }
 
   Box(
     modifier = Modifier

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TitleBar } from './components/TitleBar';
+import { WindowNavBar } from './components/WindowNavBar';
 import { BottomPlayerBar } from './components/BottomPlayerBar';
 import { MediaLibraryScreen } from './components/MediaLibraryScreen';
 import { PlaylistManagerScreen } from './components/PlaylistManagerScreen';
@@ -19,6 +20,18 @@ import {
 } from './components/Modals';
 import { useAudioEqualizer } from './hooks/useAudioEqualizer';
 import { clamp, formatDuration } from './utils/formatters';
+import { isEditableTarget, resolveVlcShortcutAction } from './utils/shortcuts';
+import { resolveStreamUrl } from './utils/streamResolver';
+import {
+  getScreenPanels,
+  getVisibleScreens,
+  normalizeNavigationLayout,
+  revealAndSelectScreen,
+  showAllScreensAndPanels,
+  stepVisibleScreen,
+  toggleScreenPanel,
+  toggleScreenVisibility
+} from './utils/windowNavigation';
 import {
   AppSettings,
   AspectRatioMode,
@@ -28,6 +41,7 @@ import {
   ImportJobRecord,
   LibraryFolder,
   MediaItem,
+  NavigationLayoutState,
   PlaybackHistoryItem,
   Playlist,
   PlaylistEntry,
@@ -35,6 +49,7 @@ import {
   SavedQueue,
   ScanProgressEvent,
   ScreenId,
+  ScreenPanelVisibility,
   StreamSourceResult,
   SubtitleCue,
   SubtitleTrackInfo,
@@ -177,6 +192,8 @@ const DEFAULT_ADJ: VideoAdjustments = {
 };
 
 const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+const ASPECT_RATIO_CYCLE: AspectRatioMode[] = ['auto', '16:9', '4:3', '21:9', '1:1', 'fill', 'stretch'];
+const ZOOM_CYCLE = [1, 1.25, 1.5, 2];
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = (hex || '#e50914').replace('#', '').trim();
@@ -187,18 +204,6 @@ function hexToRgba(hex: string, alpha: number): string {
   const g = (num >> 8) & 255;
   const b = num & 255;
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function matchesShortcut(e: KeyboardEvent, binding: string): boolean {
-  if (!binding) return false;
-  const parts = binding.split('+').map((p) => p.trim().toLowerCase());
-  const keyPart = parts[parts.length - 1];
-  const needCtrl = parts.includes('ctrl');
-  const needShift = parts.includes('shift');
-  const needAlt = parts.includes('alt');
-  if (e.ctrlKey !== needCtrl || e.shiftKey !== needShift || e.altKey !== needAlt) return false;
-  const pressed = e.key === ' ' ? 'space' : e.key.toLowerCase();
-  return pressed === keyPart;
 }
 
 export const App: React.FC = () => {
@@ -565,6 +570,19 @@ export const App: React.FC = () => {
       if (streamSource?.mode === 'direct' && activeMedia) {
         addToast('Switching to FFmpeg compatibility stream...');
         playMediaItem(activeMedia, activeEntryId || undefined, 0, selectedAudioTrack, true, false);
+      } else if (streamSource?.mode === 'network' && networkStreamUrl && /^https?:\/\//i.test(networkStreamUrl)) {
+        // Fallback: if a remote HTTP/HTTPS stream URL cannot play directly in HTML5 <video>, open in Web Stream Embed player
+        setStreamSource({
+          url: networkStreamUrl,
+          embedUrl: networkStreamUrl,
+          mode: 'embed',
+          platform: 'Web Stream',
+          originalUrl: networkStreamUrl,
+          durationSec: 0,
+          startOffsetSec: 0,
+          reason: 'Web Embed Fallback'
+        });
+        addToast('Switched to Web Stream Player');
       }
     };
 
@@ -586,14 +604,14 @@ export const App: React.FC = () => {
     };
   });
 
-  // Load new streamSource into <video>
+  // Load new streamSource into <video> (skip HTML5 <video> when rendering an embedded web player)
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
     pendingTranscodeTargetRef.current = null;
     setRawCurrentTime(0);
 
-    if (!streamSource?.url) {
+    if (!streamSource?.url || streamSource.mode === 'embed') {
       el.pause();
       el.removeAttribute('src');
       el.load();
@@ -607,7 +625,7 @@ export const App: React.FC = () => {
     el.volume = volume;
     el.muted = muted;
     el.play().catch(() => {});
-  }, [streamSource?.url]);
+  }, [streamSource?.url, streamSource?.mode]);
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
@@ -686,6 +704,11 @@ export const App: React.FC = () => {
       });
       unsubScan = window.adbApi.library.onScanProgress((ev) => {
         setScanProgress(ev.phase === 'done' ? null : ev);
+        if (ev.phase === 'done') {
+          const curPl = activePlaylistIdRef.current;
+          refreshLibraryData();
+          if (curPl) refreshPlaylistContents(curPl);
+        }
       });
       unsubImport = window.adbApi.imports.onProgress((st) => {
         setImportState(st);
@@ -743,15 +766,19 @@ export const App: React.FC = () => {
 
   const togglePlay = useCallback(() => {
     const el = videoRef.current;
-    if (!el || !streamSource?.url) return;
+    if (!el || !streamSource?.url) {
+      const firstCandidate = mainQueue[0] || entries[0]?.media || allMedia[0];
+      if (firstCandidate) {
+        playMediaItem(firstCandidate, undefined, 0, 0, false, activeScreen === 'player');
+      }
+      return;
+    }
     if (el.paused) {
       el.play().catch(() => {});
-      showOsd('▶ Playing');
     } else {
       el.pause();
-      showOsd('⏸ Paused');
     }
-  }, [streamSource?.url, showOsd]);
+  }, [streamSource?.url, mainQueue, entries, allMedia, playMediaItem, activeScreen]);
 
   const seekTo = useCallback(
     (targetSec: number, osdPrefix?: string) => {
@@ -801,9 +828,8 @@ export const App: React.FC = () => {
           : isTranscodeMode
           ? startOffset + domTime
           : domTime;
-      const arrow = deltaSec < 0 ? '⏪' : '⏩';
-      const sign = deltaSec < 0 ? '' : '+';
-      seekTo(base + deltaSec, `${arrow} ${sign}${deltaSec}s`);
+      // Silent VLC-style seek: update playback position immediately without any top OSD badge
+      seekTo(base + deltaSec);
     },
     [isTranscodeMode, startOffset, seekTo]
   );
@@ -975,124 +1001,225 @@ export const App: React.FC = () => {
     [settings.general.defaultDeleteMode, settings.general.confirmRemove, executeDeleteMedia]
   );
 
-  // Global keyboard shortcuts across all screens
+  const selectSubtitleById = useCallback(
+    async (subId: string | null) => {
+      setActiveSubtitleId(subId);
+      if (!subId) {
+        setSubtitleCues([]);
+        return;
+      }
+      const track = [...(activeMedia?.subtitleTracks || []), ...externalSubtitles].find((s) => s.id === subId);
+      if (!track) return;
+      const cues = await window.adbApi.playback.loadSubtitleCues({
+        kind: track.kind,
+        videoPath: activeMedia?.filePath,
+        streamIndex: track.streamIndex,
+        subtitlePath: track.filePath
+      });
+      setSubtitleCues(cues);
+    },
+    [activeMedia?.filePath, activeMedia?.subtitleTracks, externalSubtitles]
+  );
+
+  // Global VLC-compatible keyboard shortcuts across all screens (capture phase)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullscreen) {
-        e.preventDefault();
-        toggleFullscreen();
-        return;
-      }
-      if (e.key === 'F11') {
-        e.preventDefault();
-        toggleFullscreen();
-        return;
-      }
-      const sc = settings.shortcuts;
-      if (matchesShortcut(e, sc.openSearch)) {
-        e.preventDefault();
-        setShowSearchModal(true);
-        return;
-      }
-      if (e.ctrlKey && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        handleImportFiles();
-        return;
-      }
+      const hasModalOpen = Boolean(
+        showSearchModal || showStreamModal || showSleepModal || promptModal || moveCopyModal || propertiesMedia || deletePrompt
+      );
+      if (hasModalOpen) return;
 
       const activeEl = document.activeElement as HTMLElement | null;
-      const tag = (activeEl?.tagName || '').toLowerCase();
-      const inputType = activeEl instanceof HTMLInputElement ? activeEl.type : '';
-      const isTextInput = tag === 'textarea' || tag === 'select' || (tag === 'input' && inputType !== 'range' && inputType !== 'checkbox');
-      if (isTextInput || showSearchModal || showStreamModal || showSleepModal || promptModal || moveCopyModal || propertiesMedia || deletePrompt) return;
+      const targetEl = e.target as HTMLElement | null;
+      const editable = isEditableTarget(activeEl) || isEditableTarget(targetEl);
 
-      const stepBack = settings.playback.seekStepSec || 5;
-      const stepForward = settings.playback.seekForwardStepSec || stepBack;
-      const longStep = settings.playback.longSeekStepSec || 30;
+      // Allow Ctrl+K / Ctrl+O / Ctrl+N / F11 / Escape even if a search input has focus, except Escape inside inputs
+      const action = resolveVlcShortcutAction(e, settings.shortcuts, settings.playback, isFullscreen);
+      if (!action) return;
 
-      if (matchesShortcut(e, sc.playPause)) {
-        e.preventDefault();
-        togglePlay();
-      } else if (matchesShortcut(e, sc.seekBack)) {
-        e.preventDefault();
-        skipSeconds(-stepBack);
-      } else if (matchesShortcut(e, sc.seekForward)) {
-        e.preventDefault();
-        skipSeconds(stepForward);
-      } else if (matchesShortcut(e, sc.seekBackLong)) {
-        e.preventDefault();
-        skipSeconds(-longStep);
-      } else if (matchesShortcut(e, sc.seekForwardLong)) {
-        e.preventDefault();
-        skipSeconds(longStep);
-      } else if (matchesShortcut(e, sc.framePrev)) {
-        e.preventDefault();
-        stepFrame(-1);
-      } else if (matchesShortcut(e, sc.frameNext)) {
-        e.preventDefault();
-        stepFrame(1);
-      } else if (matchesShortcut(e, sc.volumeUp)) {
-        e.preventDefault();
-        const nv = clamp(Math.round((volume + 0.05) * 100) / 100, 0, 1);
-        setVolume(nv);
-        setMuted(false);
-        showOsd(`🔊 ${Math.round(nv * 100)}%`);
-      } else if (matchesShortcut(e, sc.volumeDown)) {
-        e.preventDefault();
-        const nv = clamp(Math.round((volume - 0.05) * 100) / 100, 0, 1);
-        setVolume(nv);
-        showOsd(`🔉 ${Math.round(nv * 100)}%`);
-      } else if (matchesShortcut(e, sc.mute)) {
-        e.preventDefault();
-        setMuted((m) => !m);
-      } else if (matchesShortcut(e, sc.fullscreen)) {
-        e.preventDefault();
-        toggleFullscreen();
-      } else if (matchesShortcut(e, sc.miniPlayer)) {
-        e.preventDefault();
-        const next = !isMiniPlayer;
-        setIsMiniPlayer(next);
-        if (next) setActiveScreen('player');
-        window.adbApi.window.setMiniPlayer(next);
-      } else if (matchesShortcut(e, sc.screenshot)) {
-        e.preventDefault();
-        handleCaptureScreenshot();
-      } else if (matchesShortcut(e, sc.setPointA)) {
-        e.preventDefault();
-        setPointA(liveTime);
-        showOsd(`Point A (${formatDuration(liveTime)})`);
-      } else if (matchesShortcut(e, sc.setPointB)) {
-        e.preventDefault();
-        const a = pointA ?? 0;
-        if (pointA === null) setPointA(0);
-        if (liveTime > a + 0.3) {
-          setPointB(liveTime);
-          seekTo(a);
-          showOsd('A-B Loop Active');
+      const isGlobalCommand =
+        action.type === 'openSearch' ||
+        action.type === 'openFiles' ||
+        action.type === 'openStream' ||
+        action.type === 'toggleFullscreen' ||
+        action.type === 'exitFullscreen';
+
+      if (editable && !isGlobalCommand) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      switch (action.type) {
+        case 'exitFullscreen':
+        case 'toggleFullscreen':
+          toggleFullscreen();
+          break;
+        case 'openSearch':
+          setShowSearchModal(true);
+          break;
+        case 'openFiles':
+          handleImportFiles();
+          break;
+        case 'openStream':
+          setShowStreamModal(true);
+          break;
+        case 'togglePlay':
+          togglePlay();
+          break;
+        case 'stop':
+          if (streamSource?.mode === 'embed' || networkStreamUrl) {
+            setStreamSource(null);
+            setNetworkStreamUrl(null);
+          }
+          if (videoRef.current) {
+            videoRef.current.pause();
+            seekTo(0);
+          }
+          break;
+        case 'seekDelta':
+          skipSeconds(action.deltaSec);
+          break;
+        case 'seekPercent':
+          if (effectiveDuration > 0) {
+            seekTo(effectiveDuration * action.percent);
+          }
+          break;
+        case 'seekStart':
+          seekTo(0);
+          break;
+        case 'seekEnd':
+          if (effectiveDuration > 0) {
+            seekTo(Math.max(0, effectiveDuration - 1));
+          }
+          break;
+        case 'frameStep':
+          stepFrame(action.dir);
+          break;
+        case 'volumeDelta': {
+          const nv = clamp(Math.round((volume + action.delta) * 100) / 100, 0, 1);
+          setVolume(nv);
+          if (action.delta > 0) setMuted(false);
+          showOsd(`Volume ${Math.round(nv * 100)}%`);
+          break;
         }
-      } else if (matchesShortcut(e, sc.clearAB)) {
-        e.preventDefault();
-        setPointA(null);
-        setPointB(null);
-        showOsd('A-B Loop Cleared');
-      } else if (matchesShortcut(e, sc.speedUp)) {
-        e.preventDefault();
-        const idx = SPEED_OPTIONS.findIndex((s) => s >= playbackRate);
-        const next = SPEED_OPTIONS[Math.min(SPEED_OPTIONS.length - 1, (idx === -1 ? 3 : idx) + 1)];
-        setPlaybackRate(next);
-        showOsd(`Speed ${next}x`);
-      } else if (matchesShortcut(e, sc.speedDown)) {
-        e.preventDefault();
-        const idx = SPEED_OPTIONS.findIndex((s) => s >= playbackRate);
-        const prev = SPEED_OPTIONS[Math.max(0, (idx === -1 ? 3 : idx) - 1)];
-        setPlaybackRate(prev);
-        showOsd(`Speed ${prev}x`);
-      } else if (matchesShortcut(e, sc.nextTrack)) {
-        e.preventDefault();
-        playStep(1);
-      } else if (matchesShortcut(e, sc.prevTrack)) {
-        e.preventDefault();
-        playStep(-1);
+        case 'toggleMute':
+          setMuted((m) => !m);
+          break;
+        case 'speedStep': {
+          const idx = SPEED_OPTIONS.findIndex((s) => s >= playbackRate);
+          const nextIdx =
+            action.dir > 0
+              ? Math.min(SPEED_OPTIONS.length - 1, (idx === -1 ? 3 : idx) + 1)
+              : Math.max(0, (idx === -1 ? 3 : idx) - 1);
+          const nextRate = SPEED_OPTIONS[nextIdx];
+          setPlaybackRate(nextRate);
+          showOsd(`Speed ${nextRate}x`);
+          break;
+        }
+        case 'speedReset':
+          setPlaybackRate(1);
+          showOsd('Speed 1x');
+          break;
+        case 'nextTrack':
+          playStep(1);
+          break;
+        case 'prevTrack':
+          playStep(-1);
+          break;
+        case 'toggleMiniPlayer': {
+          const next = !isMiniPlayer;
+          setIsMiniPlayer(next);
+          if (next) setActiveScreen('player');
+          window.adbApi.window.setMiniPlayer(next);
+          break;
+        }
+        case 'screenshot':
+          handleCaptureScreenshot();
+          break;
+        case 'setPointA':
+          setPointA(liveTime);
+          showOsd(`Point A (${formatDuration(liveTime)})`);
+          break;
+        case 'setPointB': {
+          const a = pointA ?? 0;
+          if (pointA === null) setPointA(0);
+          if (liveTime > a + 0.3) {
+            setPointB(liveTime);
+            seekTo(a);
+            showOsd('A-B Loop Active');
+          }
+          break;
+        }
+        case 'clearAB':
+          setPointA(null);
+          setPointB(null);
+          showOsd('A-B Loop Cleared');
+          break;
+        case 'cycleAspectRatio': {
+          const curIdx = ASPECT_RATIO_CYCLE.indexOf(settings.playback.aspectRatio);
+          const nextRatio = ASPECT_RATIO_CYCLE[(curIdx + 1) % ASPECT_RATIO_CYCLE.length];
+          persistSettings({ ...settings, playback: { ...settings.playback, aspectRatio: nextRatio } });
+          showOsd(`Aspect ${nextRatio.toUpperCase()}`);
+          break;
+        }
+        case 'cycleZoom': {
+          const curIdx = ZOOM_CYCLE.findIndex((z) => Math.abs(z - zoom) < 0.05);
+          const nextZoom = ZOOM_CYCLE[(curIdx + 1) % ZOOM_CYCLE.length];
+          setZoom(nextZoom);
+          if (nextZoom === 1) setPan({ x: 0, y: 0 });
+          showOsd(`Zoom ${Math.round(nextZoom * 100)}%`);
+          break;
+        }
+        case 'cycleSubtitle': {
+          const allSubs = [...(activeMedia?.subtitleTracks || []), ...externalSubtitles];
+          if (!allSubs.length) {
+            showOsd('No Subtitles');
+            break;
+          }
+          const curIdx = activeSubtitleId ? allSubs.findIndex((s) => s.id === activeSubtitleId) : -1;
+          const nextTrack = curIdx + 1 < allSubs.length ? allSubs[curIdx + 1] : null;
+          void selectSubtitleById(nextTrack ? nextTrack.id : null);
+          showOsd(nextTrack ? `Subtitle: ${nextTrack.title || nextTrack.language}` : 'Subtitles Off');
+          break;
+        }
+        case 'subtitleDelay': {
+          const nextDelay = Math.round((settings.subtitles.delaySec + action.deltaSec) * 100) / 100;
+          persistSettings({ ...settings, subtitles: { ...settings.subtitles, delaySec: nextDelay } });
+          showOsd(`Sub Delay ${nextDelay >= 0 ? '+' : ''}${Math.round(nextDelay * 1000)}ms`);
+          break;
+        }
+        case 'cycleAudioTrack': {
+          const tracks = activeMedia?.audioTracks || [];
+          if (tracks.length > 1 && activeMedia) {
+            const nextIdx = (selectedAudioTrack + 1) % tracks.length;
+            playMediaItem(activeMedia, activeEntryId || undefined, liveTime, nextIdx, false, false);
+            showOsd(`Audio: ${tracks[nextIdx].title || tracks[nextIdx].language || `Track ${nextIdx + 1}`}`);
+          }
+          break;
+        }
+        case 'cycleRepeat': {
+          const order: Array<'off' | 'all' | 'one'> = ['off', 'all', 'one'];
+          const nextMode = order[(order.indexOf(settings.playback.repeatMode) + 1) % order.length];
+          persistSettings({ ...settings, playback: { ...settings.playback, repeatMode: nextMode } });
+          showOsd(`Repeat: ${nextMode.toUpperCase()}`);
+          break;
+        }
+        case 'toggleShuffle': {
+          const nextShuffle = !settings.playback.shuffle;
+          persistSettings({ ...settings, playback: { ...settings.playback, shuffle: nextShuffle } });
+          showOsd(nextShuffle ? 'Shuffle On' : 'Shuffle Off');
+          break;
+        }
+        case 'addBookmark':
+          if (activeMedia) {
+            void window.adbApi.library
+              .addBookmark(activeMedia.id, liveTime, `Moment @ ${formatDuration(liveTime)}`)
+              .then((bm) => {
+                setBookmarks((prev) => [...prev, bm].sort((a, b) => a.positionSec - b.positionSec));
+                showOsd(`Bookmarked ${formatDuration(liveTime)}`);
+              });
+          }
+          break;
       }
     };
 
@@ -1102,10 +1229,8 @@ export const App: React.FC = () => {
     isFullscreen,
     isMiniPlayer,
     toggleFullscreen,
-    settings.shortcuts,
-    settings.playback.seekStepSec,
-    settings.playback.seekForwardStepSec,
-    settings.playback.longSeekStepSec,
+    settings,
+    persistSettings,
     showSearchModal,
     showStreamModal,
     showSleepModal,
@@ -1116,6 +1241,7 @@ export const App: React.FC = () => {
     handleImportFiles,
     togglePlay,
     skipSeconds,
+    effectiveDuration,
     stepFrame,
     volume,
     showOsd,
@@ -1124,7 +1250,15 @@ export const App: React.FC = () => {
     pointA,
     seekTo,
     playbackRate,
-    playStep
+    playStep,
+    zoom,
+    activeMedia,
+    activeEntryId,
+    externalSubtitles,
+    activeSubtitleId,
+    selectSubtitleById,
+    selectedAudioTrack,
+    playMediaItem
   ]);
 
   const startResize = useCallback(
@@ -1161,6 +1295,98 @@ export const App: React.FC = () => {
   const historyMediaIds = useMemo(() => historyItems.map((h) => h.mediaId), [historyItems]);
   const totalBytesAll = useMemo(() => allMedia.reduce((acc, m) => acc + m.fileSize, 0), [allMedia]);
 
+  const navigationLayout = useMemo(
+    () => normalizeNavigationLayout(settings.interface.navigationLayout),
+    [settings.interface.navigationLayout]
+  );
+  const activePanels = useMemo(() => getScreenPanels(navigationLayout, activeScreen), [navigationLayout, activeScreen]);
+
+  const updateNavigationLayout = useCallback(
+    (updater: (current: NavigationLayoutState) => NavigationLayoutState) => {
+      setSettings((prev) => {
+        const currentLayout = normalizeNavigationLayout(prev.interface.navigationLayout);
+        const nextLayout = updater(currentLayout);
+        const nextSettings: AppSettings = {
+          ...prev,
+          interface: {
+            ...prev.interface,
+            navigationLayout: nextLayout
+          }
+        };
+        void window.adbApi.settings.saveAll(nextSettings);
+        return nextSettings;
+      });
+    },
+    []
+  );
+
+  const handleSelectScreen = useCallback(
+    (scr: ScreenId) => {
+      if (isFullscreen && scr !== 'player') toggleFullscreen();
+      updateNavigationLayout((cur) => (cur.hiddenScreens.includes(scr) ? revealAndSelectScreen(cur, scr).layout : cur));
+      setActiveScreen(scr);
+    },
+    [isFullscreen, toggleFullscreen, updateNavigationLayout]
+  );
+
+  const handleToggleScreenVisibility = useCallback(
+    (screenId: ScreenId) => {
+      let blocked = false;
+      let nextScreen: ScreenId | null = null;
+      updateNavigationLayout((cur) => {
+        const res = toggleScreenVisibility(cur, screenId, activeScreen);
+        if (!res.changed) {
+          blocked = true;
+          return cur;
+        }
+        if (res.nextActiveScreen !== activeScreen) {
+          nextScreen = res.nextActiveScreen;
+        }
+        return res.layout;
+      });
+      if (blocked) {
+        addToast('Keep at least 1 window visible');
+      } else if (nextScreen) {
+        setActiveScreen(nextScreen);
+      }
+    },
+    [activeScreen, updateNavigationLayout, addToast]
+  );
+
+  const handleToggleTopNav = useCallback(() => {
+    updateNavigationLayout((cur) => ({
+      ...cur,
+      showTopNav: !cur.showTopNav
+    }));
+  }, [updateNavigationLayout]);
+
+  const handleToggleScreenPanel = useCallback(
+    (screenId: ScreenId, panelKey: keyof ScreenPanelVisibility) => {
+      updateNavigationLayout((cur) => toggleScreenPanel(cur, screenId, panelKey));
+    },
+    [updateNavigationLayout]
+  );
+
+  const handleShowAllWindows = useCallback(() => {
+    updateNavigationLayout(() => showAllScreensAndPanels());
+  }, [updateNavigationLayout]);
+
+  const handleStepVisibleScreen = useCallback(
+    (delta: -1 | 1) => {
+      const next = stepVisibleScreen(navigationLayout, activeScreen, delta);
+      handleSelectScreen(next);
+    },
+    [navigationLayout, activeScreen, handleSelectScreen]
+  );
+
+  // If the current screen was hidden externally (e.g. restored settings), jump to first visible screen
+  useEffect(() => {
+    if (navigationLayout.hiddenScreens.includes(activeScreen)) {
+      const visible = getVisibleScreens(navigationLayout);
+      if (visible[0]) setActiveScreen(visible[0].id);
+    }
+  }, [navigationLayout, activeScreen]);
+
   return (
     <div
       className={`adb-shell ${isMiniPlayer ? 'mini-player' : ''} ${isFullscreen ? 'true-fullscreen' : ''} ${
@@ -1169,15 +1395,19 @@ export const App: React.FC = () => {
     >
       <TitleBar
         activeScreen={activeScreen}
-        onSelectScreen={(scr) => {
-          if (isFullscreen && scr !== 'player') toggleFullscreen();
-          setActiveScreen(scr);
-        }}
+        navigationLayout={navigationLayout}
+        onSelectScreen={handleSelectScreen}
+        onRevealAndSelectScreen={handleSelectScreen}
+        onToggleScreenVisibility={handleToggleScreenVisibility}
+        onToggleTopNav={handleToggleTopNav}
+        onToggleScreenPanel={handleToggleScreenPanel}
+        onShowAllWindows={handleShowAllWindows}
         isMaximized={isMaximized}
         isMiniPlayer={isMiniPlayer}
         sleepRemainingSec={sleepRemainingSec}
         customAppTitle={settings.interface.customAppTitle || 'ADB Video Player'}
         customEditionTag={settings.interface.customEditionTag || 'ULTIMATE'}
+        onOpenStream={() => setShowStreamModal(true)}
         onOpenSearch={() => setShowSearchModal(true)}
         onOpenSleepTimer={() => setShowSleepModal(true)}
         onToggleMiniPlayer={() => {
@@ -1192,6 +1422,19 @@ export const App: React.FC = () => {
         onClose={() => window.adbApi.window.close()}
       />
 
+      {!isFullscreen && !isMiniPlayer && (
+        <WindowNavBar
+          activeScreen={activeScreen}
+          navigationLayout={navigationLayout}
+          onSelectScreen={handleSelectScreen}
+          onStepScreen={handleStepVisibleScreen}
+          onTogglePanel={handleToggleScreenPanel}
+          onToggleTopNav={handleToggleTopNav}
+          onHideCurrentScreen={() => handleToggleScreenVisibility(activeScreen)}
+          onShowAll={handleShowAllWindows}
+        />
+      )}
+
       {scanProgress && (
         <div className="scan-strip">
           <span>
@@ -1201,7 +1444,11 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <main className={`screen-workspace ${activeScreen === 'player' ? 'player-screen-pad' : ''}`}>
+      <main
+        className={`screen-workspace ${activeScreen === 'player' ? 'player-screen-pad' : ''}`}
+        data-hide-left={String(!activePanels.showLeftPanel)}
+        data-hide-right={String(!activePanels.showRightPanel)}
+      >
         {activeScreen === 'library' && (
           <MediaLibraryScreen
             leftWidth={leftWidth}
@@ -1376,6 +1623,12 @@ export const App: React.FC = () => {
           hwAccelEnabled={Boolean(capabilities?.hwAccelEnabled)}
           onTogglePlay={togglePlay}
           onStop={() => {
+            if (streamSource?.mode === 'embed' || networkStreamUrl) {
+              setStreamSource(null);
+              setNetworkStreamUrl(null);
+              showOsd('⏹ Stream Closed');
+              return;
+            }
             if (videoRef.current) {
               videoRef.current.pause();
               seekTo(0, '⏹ Stopped');
@@ -1671,7 +1924,7 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {activeScreen !== 'player' && !isFullscreen && !isMiniPlayer && (
+      {activeScreen !== 'player' && !isFullscreen && !isMiniPlayer && activePanels.showBottomBar && (
         <BottomPlayerBar
           activeMedia={activeMedia}
           totalVideos={allMedia.length}
@@ -1689,6 +1942,10 @@ export const App: React.FC = () => {
           analyserRef={analyserRef}
           onTogglePlay={togglePlay}
           onStop={() => {
+            if (streamSource?.mode === 'embed' || networkStreamUrl) {
+              setStreamSource(null);
+              setNetworkStreamUrl(null);
+            }
             if (videoRef.current) {
               videoRef.current.pause();
               seekTo(0);
@@ -1793,15 +2050,28 @@ export const App: React.FC = () => {
 
       {showStreamModal && (
         <NetworkStreamModal
+          initialUrl={networkStreamUrl || ''}
           onCancel={() => setShowStreamModal(false)}
           onPlayUrl={async (url) => {
-            setActiveMedia(null);
-            setActiveEntryId(null);
-            setNetworkStreamUrl(url);
-            const src = await window.adbApi.playback.getStreamSource({ networkUrl: url });
-            setStreamSource(src);
-            setShowStreamModal(false);
-            setActiveScreen('player');
+            const hostHint = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+            const resolved = resolveStreamUrl(url, hostHint);
+            if (!resolved.ok) {
+              addToast(resolved.error);
+              return;
+            }
+            try {
+              if (videoRef.current) videoRef.current.pause();
+              setActiveMedia(null);
+              setActiveEntryId(null);
+              setNetworkStreamUrl(resolved.originalUrl);
+              const src = await window.adbApi.playback.getStreamSource({ networkUrl: resolved.originalUrl });
+              setStreamSource(src);
+              setShowStreamModal(false);
+              handleSelectScreen('player');
+              addToast(`Streaming ${src.platform || resolved.platform}`);
+            } catch (err) {
+              addToast(err instanceof Error ? err.message : 'Unable to open stream URL');
+            }
           }}
         />
       )}

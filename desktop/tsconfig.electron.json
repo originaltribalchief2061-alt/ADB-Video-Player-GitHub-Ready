@@ -11,5 +11,6 @@
     "resolveJsonModule": true,
     "sourceMap": true
   },
-  "include": ["electron/**/*", "src/types/**/*", "src/utils/**/*"]
+  "include": ["electron/**/*", "src/types/**/*", "src/utils/**/*"],
+  "exclude": ["src/**/*.test.ts"]
 }

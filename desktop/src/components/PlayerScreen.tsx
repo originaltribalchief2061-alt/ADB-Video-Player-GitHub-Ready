@@ -8,6 +8,7 @@ import {
   Crown,
   FlipHorizontal2,
   Gauge,
+  Globe,
   Heart,
   ListPlus,
   Maximize,
@@ -15,6 +16,7 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  RefreshCw,
   Repeat,
   Repeat1,
   RotateCcw,
@@ -208,6 +210,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
   const [showRemaining, setShowRemaining] = useState(false);
   const [hoverSeek, setHoverSeek] = useState<{ xPct: number; timeSec: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [embedNonce, setEmbedNonce] = useState(0);
 
   const idleTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
@@ -248,7 +251,8 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
 
   const skipBackStep = settings.playback.seekStepSec || 5;
   const skipForwardStep = settings.playback.seekForwardStepSec || skipBackStep;
-  const hasMediaLoaded = Boolean(streamSource?.url);
+  const isEmbedStream = streamSource?.mode === 'embed' && Boolean(streamSource.embedUrl);
+  const hasMediaLoaded = Boolean(streamSource?.url) || isEmbedStream;
   const resTag = activeMedia ? formatResolutionTag(activeMedia.width, activeMedia.height) : '';
   const allSubtitles = useMemo(() => [...(activeMedia?.subtitleTracks || []), ...externalSubtitles], [activeMedia, externalSubtitles]);
 
@@ -379,28 +383,31 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
               panDragRef.current.active = false;
             }}
           >
-            {/* Top Corner Badge & Info HUD */}
-            <div className={`stage-top-hud ${hasMediaLoaded && isFullscreen && idleHidden ? 'idle-hidden' : ''}`}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                {resTag && (
-                  <div className="uhd-corner-badge">
-                    <span>{resTag}</span>
-                    <small>{resTag === '4K' || resTag === '8K' ? 'ULTRA HD' : 'VIDEO'}</small>
-                  </div>
-                )}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>
-                    {activeMedia ? activeMedia.fileName : networkStreamUrl || 'ADB Video Player – Ultimate Stage'}
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {activeMedia?.videoCodec && <span className="tech-badge">{activeMedia.videoCodec.toUpperCase()}</span>}
-                    {activeMedia?.fps ? <span className="tech-badge">{activeMedia.fps} fps</span> : null}
-                    {streamSource && <span className="tech-badge">{streamSource.reason}</span>}
-                    {isFullscreen && <span className="tech-badge tech-badge-red">FULLSCREEN (ESC to exit)</span>}
+            {/* Top Corner Badge & Info HUD (hidden during web embed so platform player controls stay clear) */}
+            {!isEmbedStream && (
+              <div className={`stage-top-hud ${hasMediaLoaded && isFullscreen && idleHidden ? 'idle-hidden' : ''}`}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  {resTag && (
+                    <div className="uhd-corner-badge">
+                      <span>{resTag}</span>
+                      <small>{resTag === '4K' || resTag === '8K' ? 'ULTRA HD' : 'VIDEO'}</small>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                      {activeMedia ? activeMedia.fileName : networkStreamUrl || 'ADB Video Player – Ultimate Stage'}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {activeMedia?.videoCodec && <span className="tech-badge">{activeMedia.videoCodec.toUpperCase()}</span>}
+                      {activeMedia?.fps ? <span className="tech-badge">{activeMedia.fps} fps</span> : null}
+                      {streamSource?.platform && <span className="tech-badge tech-badge-red">{streamSource.platform}</span>}
+                      {streamSource && <span className="tech-badge">{streamSource.reason}</span>}
+                      {isFullscreen && <span className="tech-badge tech-badge-red">FULLSCREEN (ESC to exit)</span>}
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
+            )}
 
             {osdText && <div className="osd-pill">{osdText}</div>}
 
@@ -411,24 +418,87 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
                 </div>
                 <h2 style={{ margin: 0, fontSize: 21, fontWeight: 800 }}>ADB Video Player – Ultimate</h2>
                 <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 13 }}>
-                  Drop any MP4, MKV, AVI, MOV, WMV, FLV, or WebM video here — 4K/8K hardware acceleration, instant ±5s skip, color grading, A-B repeat, and edge-to-edge fullscreen.
+                  Drop any MP4, MKV, AVI, MOV, WMV, FLV, or WebM video here — or paste any YouTube, Facebook, Vimeo, Dailymotion, Twitch, TikTok, or website video link to stream instantly.
                 </p>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button type="button" className="btn btn-primary" onClick={onOpenFiles}>
                     Open Video Files
                   </button>
                   <button type="button" className="btn btn-secondary" onClick={onOpenStream}>
-                    Open Network Stream
+                    <Globe size={14} /> Open Network Stream
                   </button>
                 </div>
+              </div>
+            )}
+
+            {isEmbedStream && streamSource?.embedUrl && (
+              <div className="embed-stream-stage" data-testid="embed-stream-stage">
+                <div className="stream-embed-toolbar">
+                  <div className="stream-embed-meta">
+                    <span className="stream-platform-pill">
+                      <Globe size={12} /> {streamSource.platform || 'Web Stream'}
+                    </span>
+                    <span className="stream-embed-url" title={streamSource.originalUrl || streamSource.embedUrl}>
+                      {streamSource.originalUrl || streamSource.embedUrl}
+                    </span>
+                  </div>
+                  <div className="stream-embed-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={onOpenStream}
+                      title="Open another YouTube, Facebook, or web stream URL"
+                    >
+                      <Globe size={12} /> Change Stream
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      onClick={() => setEmbedNonce((n) => n + 1)}
+                      title="Reload stream player"
+                      aria-label="Reload Stream"
+                    >
+                      <RefreshCw size={12} /> Reload
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      onClick={onToggleFullscreen}
+                      title="Toggle Fullscreen (F / F11)"
+                      aria-label="Fullscreen Stream"
+                    >
+                      {isFullscreen ? <Minimize size={12} /> : <Maximize size={12} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-xs"
+                      onClick={onStop}
+                      title="Close active web stream"
+                      aria-label="Stop Stream"
+                    >
+                      <Square size={11} /> Stop
+                    </button>
+                  </div>
+                </div>
+                <iframe
+                  key={`${streamSource.embedUrl}-${embedNonce}`}
+                  className="embed-stream-iframe"
+                  data-testid="stream-embed-iframe"
+                  data-platform={streamSource.platform || 'Web Stream'}
+                  src={streamSource.embedUrl}
+                  title={`${streamSource.platform || 'Web'} Stream Player`}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-forms"
+                />
               </div>
             )}
 
             <video
               ref={videoRef}
               className="video-element"
-              style={{ ...videoStyle, display: hasMediaLoaded ? 'block' : 'none' }}
-              crossOrigin="anonymous"
+              style={{ ...videoStyle, display: hasMediaLoaded && !isEmbedStream ? 'block' : 'none' }}
+              crossOrigin={streamSource?.mode === 'network' ? undefined : 'anonymous'}
             />
 
             {activeCues.length > 0 && (
@@ -468,7 +538,8 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
             {dragHover && <div className="drop-overlay">Drop videos or folders to import &amp; play</div>}
           </div>
 
-          {/* Control Bar */}
+          {/* Control Bar (hidden for embedded web players that provide native platform controls) */}
+          {!isEmbedStream && (
           <div className={`stage-controls-wrap ${hasMediaLoaded && isFullscreen && idleHidden ? 'idle-hidden' : ''}`}>
             <div className="seek-container">
               <span className="time-code">{formatDuration(currentTime)}</span>
@@ -645,6 +716,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = ({
               )}
             </div>
           </div>
+          )}
 
           {/* Horizontal Thumbnail Playlist Strip */}
           {playlistEntries.length > 0 && !isMiniPlayer && !isFullscreen && (

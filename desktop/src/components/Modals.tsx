@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { Globe, Moon, Play, Search, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, CheckCircle2, ClipboardPaste, Clock, Globe, Moon, Play, Search, Trash2, X } from 'lucide-react';
 import { DeleteMediaMode, MediaItem, Playlist, PlaylistEntry, PlaylistFolder } from '../types/models';
 import { formatBytes, formatDateTime, formatDuration, formatResolutionTag } from '../utils/formatters';
+import { resolveStreamUrl } from '../utils/streamResolver';
 
 /* 1. Simple Text Prompt Modal (for Playlists & Folders) */
 export const TextPromptModal: React.FC<{
@@ -124,20 +125,90 @@ export const MoveCopyModal: React.FC<{
   );
 };
 
-/* 3. Network Stream Modal */
+/* 3. Universal Network & Web Stream Modal (YouTube, Facebook, Vimeo, Direct MP4/HLS, Any Website) */
+const RECENT_STREAMS_KEY = 'adb_recent_streams_v1';
+
+interface RecentStreamEntry {
+  url: string;
+  platform: string;
+  playedAt: string;
+}
+
+function loadRecentStreams(): RecentStreamEntry[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_STREAMS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is RecentStreamEntry => x && typeof x.url === 'string' && typeof x.platform === 'string')
+      .slice(0, 6);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentStream(url: string, platform: string): RecentStreamEntry[] {
+  const next: RecentStreamEntry[] = [
+    { url, platform, playedAt: new Date().toISOString() },
+    ...loadRecentStreams().filter((item) => item.url !== url)
+  ].slice(0, 6);
+  try {
+    window.localStorage.setItem(RECENT_STREAMS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota issues
+  }
+  return next;
+}
+
 export const NetworkStreamModal: React.FC<{
+  initialUrl?: string;
   onCancel: () => void;
-  onPlayUrl: (url: string) => void;
-}> = ({ onCancel, onPlayUrl }) => {
-  const [url, setUrl] = useState('');
+  onPlayUrl: (url: string) => void | Promise<void>;
+}> = ({ initialUrl = '', onCancel, onPlayUrl }) => {
+  const [url, setUrl] = useState(initialUrl);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [recentStreams, setRecentStreams] = useState<RecentStreamEntry[]>(() => loadRecentStreams());
+
+  const preview = useMemo(() => {
+    const trimmed = url.trim();
+    if (!trimmed) return null;
+    const hostHint = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+    return resolveStreamUrl(trimmed, hostHint);
+  }, [url]);
+
+  const handlePaste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text && text.trim()) {
+        setUrl(text.trim());
+        setSubmitError(null);
+      }
+    } catch {
+      setSubmitError('Clipboard paste was blocked. Press Ctrl+V inside the URL box.');
+    }
+  };
+
+  const handleStartStream = (rawUrl: string) => {
+    const hostHint = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+    const resolved = resolveStreamUrl(rawUrl, hostHint);
+    if (!resolved.ok) {
+      setSubmitError(resolved.error);
+      return;
+    }
+    setSubmitError(null);
+    setRecentStreams(saveRecentStream(resolved.originalUrl, resolved.platform));
+    void onPlayUrl(resolved.originalUrl);
+  };
+
   return (
     <div className="modal-backdrop" onClick={onCancel}>
-      <div className="modal-window modal-window-sm" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-window" style={{ width: 'min(560px, 100%)' }} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Open Network Stream">
         <div className="modal-header">
           <h2 style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <Globe size={16} /> Open Network Stream
+            <Globe size={16} /> Open Web / Network Stream
           </h2>
-          <button type="button" className="icon-btn" onClick={onCancel}>
+          <button type="button" className="icon-btn" onClick={onCancel} aria-label="Close stream dialog">
             <X size={16} />
           </button>
         </div>
@@ -145,27 +216,108 @@ export const NetworkStreamModal: React.FC<{
           className="modal-body"
           onSubmit={(e) => {
             e.preventDefault();
-            if (url.trim()) onPlayUrl(url.trim());
+            handleStartStream(url);
           }}
         >
           <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Stream URL (HTTP, HTTPS, HLS .m3u8, RTSP)</span>
-            <input
-              type="url"
-              className="text-input"
-              autoFocus
-              required
-              placeholder="https://example.com/stream.mp4"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-            />
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              Paste YouTube, Facebook, Vimeo, Dailymotion, Twitch, TikTok, Instagram, Drive, MP4/HLS, or any video link
+            </span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                type="text"
+                className="text-input"
+                style={{ flex: 1 }}
+                autoFocus
+                placeholder="https://www.youtube.com/watch?v=... or https://www.facebook.com/watch/?v=..."
+                aria-label="Stream URL"
+                value={url}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  if (submitError) setSubmitError(null);
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={handlePaste}
+                title="Paste link from clipboard"
+                aria-label="Paste URL"
+              >
+                <ClipboardPaste size={14} /> Paste
+              </button>
+            </div>
           </label>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+
+          {preview && preview.ok && (
+            <div className="stream-detect-banner" data-testid="stream-detect-banner">
+              <CheckCircle2 size={14} />
+              <span>
+                Detected: <strong>{preview.platform}</strong> — {preview.reason}
+              </span>
+            </div>
+          )}
+
+          {(submitError || (preview && !preview.ok)) && (
+            <div className="stream-error-banner" role="alert" data-testid="stream-error-banner">
+              <AlertCircle size={14} />
+              <span>{submitError || (!preview?.ok ? preview?.error : '')}</span>
+            </div>
+          )}
+
+          <div className="stream-platform-hints">
+            {['YouTube', 'Facebook', 'Vimeo', 'Dailymotion', 'Twitch', 'TikTok', 'Instagram', 'Google Drive', 'MP4 / WebM / HLS', 'Any Website'].map(
+              (plat) => (
+                <span key={plat} className="stream-platform-tag">
+                  {plat}
+                </span>
+              )
+            )}
+          </div>
+
+          {recentStreams.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Clock size={12} /> Recent Streams
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={() => {
+                    setRecentStreams([]);
+                    try {
+                      window.localStorage.removeItem(RECENT_STREAMS_KEY);
+                    } catch {}
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="stream-recent-list">
+                {recentStreams.map((item) => (
+                  <button
+                    key={item.url}
+                    type="button"
+                    className="stream-recent-item"
+                    onClick={() => handleStartStream(item.url)}
+                    title={item.url}
+                  >
+                    <span className="stream-recent-badge">{item.platform}</span>
+                    <span className="stream-recent-url">{item.url}</span>
+                    <Play size={12} />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
             <button type="button" className="btn btn-ghost" onClick={onCancel}>
               Cancel
             </button>
             <button type="submit" className="btn btn-primary">
-              Play Stream
+              <Play size={13} fill="currentColor" /> Play Stream
             </button>
           </div>
         </form>

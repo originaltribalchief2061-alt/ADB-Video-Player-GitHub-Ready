@@ -231,5 +231,10 @@ data class CustomizationSettings(
   val confirmBeforeDelete: Boolean = true,
   val defaultDeleteMode: String = "ask", // ask | library_only | device
   val minVideoDurationSec: Int = 0,
-  val excludedFolderNames: List<String> = listOf("WhatsApp Animated Gifs", ".thumbnails", "cache")
+  val excludedFolderNames: List<String> = listOf("WhatsApp Animated Gifs", ".thumbnails", "cache"),
+
+  // Per-Window Navigation Show/Hide (All 7 Windows)
+  val hiddenTabs: List<AppTab> = emptyList(),
+  val showTopTabStrip: Boolean = true,
+  val showBottomNavBar: Boolean = true
 )
