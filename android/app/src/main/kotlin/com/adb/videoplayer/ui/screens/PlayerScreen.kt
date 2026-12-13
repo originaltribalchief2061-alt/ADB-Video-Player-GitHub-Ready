@@ -193,9 +193,6 @@ fun PlayerScreen(
   val embedUrl = playbackState.streamEmbedUrl
   if (!embedUrl.isNullOrBlank()) {
     val platformLabel = playbackState.streamPlatform ?: "Web Stream"
-    val directPageUrl = playbackState.networkStreamUrl?.takeIf { it.isNotBlank() && it != embedUrl }
-    var useDirectPage by remember(embedUrl) { mutableStateOf(false) }
-    val activeStreamUrl = if (useDirectPage && directPageUrl != null) directPageUrl else embedUrl
     val appEmbedHeaders = remember { mapOf("Referer" to "https://com.adb.videoplayer/") }
     Column(
       modifier = Modifier
@@ -219,19 +216,6 @@ fun PlayerScreen(
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f)
         )
-        if (directPageUrl != null) {
-          TextButton(
-            onClick = { useDirectPage = !useDirectPage },
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-          ) {
-            Text(
-              text = if (useDirectPage) "Embed" else "Direct",
-              color = Color.White,
-              fontSize = 11.sp,
-              fontWeight = FontWeight.SemiBold
-            )
-          }
-        }
         TextButton(
           onClick = onOpenStreamUrl,
           contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
@@ -277,14 +261,14 @@ fun PlayerScreen(
                 return scheme != "http" && scheme != "https"
               }
             }
-            tag = activeStreamUrl
-            loadUrl(activeStreamUrl, appEmbedHeaders)
+            tag = embedUrl
+            loadUrl(embedUrl, appEmbedHeaders)
           }
         },
         update = { wv ->
-          if (wv.tag != activeStreamUrl) {
-            wv.tag = activeStreamUrl
-            wv.loadUrl(activeStreamUrl, appEmbedHeaders)
+          if (wv.tag != embedUrl) {
+            wv.tag = embedUrl
+            wv.loadUrl(embedUrl, appEmbedHeaders)
           }
         }
       )

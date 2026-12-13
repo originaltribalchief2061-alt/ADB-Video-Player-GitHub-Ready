@@ -246,3 +246,51 @@ export function findVlcExecutable(): string | null {
       : ['/usr/bin/vlc', '/snap/bin/vlc', '/usr/local/bin/vlc'];
   return candidates.find((p) => fs.existsSync(p)) || null;
 }
+
+export function findYtDlpExecutable(): string | null {
+  const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const candidates = [
+    ...pathDirs.map((dir) => path.join(dir, binName)),
+    ...(process.platform === 'win32'
+      ? [
+          path.join(process.env['LOCALAPPDATA'] || '', 'Microsoft', 'WinGet', 'Links', 'yt-dlp.exe'),
+          path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'yt-dlp', 'yt-dlp.exe')
+        ]
+      : ['/usr/local/bin/yt-dlp', '/usr/bin/yt-dlp', '/snap/bin/yt-dlp', path.join(process.env.HOME || '', '.local', 'bin', 'yt-dlp')])
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) || null;
+}
+
+/**
+ * If yt-dlp is installed on the host machine, resolves a direct progressive MP4/WebM
+ * stream URL so the video plays inside ADB Video Player's native <video> engine with
+ * full equalizer, color grading, A-B loop, and zero webpage UI.
+ */
+export async function resolveDirectStreamWithYtDlp(targetUrl: string): Promise<string | null> {
+  const ytDlp = findYtDlpExecutable();
+  if (!ytDlp) return null;
+  if (!/^https?:\/\//i.test(targetUrl)) return null;
+
+  try {
+    const { stdout } = await execFileAsync(
+      ytDlp,
+      [
+        '--no-playlist',
+        '--no-warnings',
+        '-g',
+        '-f',
+        'best[ext=mp4][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]',
+        targetUrl
+      ],
+      { maxBuffer: 1024 * 1024, timeout: 6000, windowsHide: true }
+    );
+    const firstUrl = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => /^https?:\/\//i.test(line));
+    return firstUrl || null;
+  } catch {
+    return null;
+  }
+}

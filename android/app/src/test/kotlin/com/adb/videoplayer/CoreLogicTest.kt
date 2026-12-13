@@ -100,6 +100,9 @@ class CoreLogicTest {
     assertTrue(ytPlaylist is StreamResolveOutcome.Success)
     assertTrue((ytPlaylist as StreamResolveOutcome.Success).stream.embedUrl!!.contains("list=PL123456"))
 
+    val ytHome = StreamUrlResolver.resolve("https://www.youtube.com/")
+    assertTrue(ytHome is StreamResolveOutcome.Error)
+
     val fb = StreamUrlResolver.resolve("https://www.facebook.com/watch/?v=123456789")
     assertTrue(fb is StreamResolveOutcome.Success)
     val fbStream = (fb as StreamResolveOutcome.Success).stream

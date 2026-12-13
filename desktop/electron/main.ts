@@ -12,11 +12,12 @@ import {
   FFPROBE_BIN,
   findVlcExecutable,
   generateVideoThumbnail,
-  probeMediaFile
+  probeMediaFile,
+  resolveDirectStreamWithYtDlp
 } from './ffmpegService';
 import { LocalMediaServer } from './mediaServer';
 import { AppSettings, DeleteMediaMode, DeleteMediaResult, ImportBatchState, MediaItem, ScanProgressEvent } from '../src/types/models';
-import { resolveStreamUrl, rewriteEmbedRequestHeaders, stripFrameBlockingHeaders } from '../src/utils/streamResolver';
+import { resolveStreamUrl, rewriteEmbedRequestHeaders } from '../src/utils/streamResolver';
 import { parseSubtitleContent } from '../src/utils/subtitles';
 
 const USER_DATA_DIR = app.getPath('userData');
@@ -1188,11 +1189,23 @@ function registerIpcHandlers(): void {
           throw new Error(resolved.error);
         }
         if (resolved.mode === 'embed' && resolved.embedUrl) {
-          const directTarget = resolved.directUrl || resolved.originalUrl;
+          // Prefer pure native <video> playback via yt-dlp when installed on the system (zero webpage chrome)
+          const nativeMediaUrl = await resolveDirectStreamWithYtDlp(resolved.originalUrl);
+          if (nativeMediaUrl) {
+            return {
+              url: nativeMediaUrl,
+              embedUrl: mediaServer.buildEmbedHostUrl(resolved.embedUrl),
+              mode: 'network',
+              platform: resolved.platform,
+              originalUrl: resolved.originalUrl,
+              durationSec: 0,
+              startOffsetSec: 0,
+              reason: `${resolved.platform} Direct Video Stream`
+            };
+          }
           return {
             url: resolved.playbackUrl,
             embedUrl: mediaServer.buildEmbedHostUrl(resolved.embedUrl),
-            directUrl: directTarget ? mediaServer.buildEmbedHostUrl(directTarget) : undefined,
             mode: 'embed',
             platform: resolved.platform,
             originalUrl: resolved.originalUrl,
@@ -1408,25 +1421,12 @@ app.whenReady().then(async () => {
 
   // Ensure embedded YouTube / video players receive a valid non-YouTube HTTPS app Referer
   // (preventing YouTube Error 152-4 from self-referer spoofing & Error 153 from file://)
-  // and strip frame-blocking headers on external subframes so Direct Page fallback works inside Electron.
   try {
     session.defaultSession.webRequest.onBeforeSendHeaders(
       { urls: ['http://*/*', 'https://*/*'] },
       (details, callback) => {
         const nextHeaders = rewriteEmbedRequestHeaders(details.url, details.requestHeaders, details.resourceType);
         callback({ requestHeaders: nextHeaders });
-      }
-    );
-
-    session.defaultSession.webRequest.onHeadersReceived(
-      { urls: ['http://*/*', 'https://*/*'] },
-      (details, callback) => {
-        if (!details.responseHeaders) {
-          callback({});
-          return;
-        }
-        const nextHeaders = stripFrameBlockingHeaders(details.url, details.responseHeaders, details.resourceType);
-        callback({ responseHeaders: nextHeaders });
       }
     );
   } catch {

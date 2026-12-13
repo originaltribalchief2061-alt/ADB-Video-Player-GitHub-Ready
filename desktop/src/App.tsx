@@ -571,18 +571,24 @@ export const App: React.FC = () => {
         addToast('Switching to FFmpeg compatibility stream...');
         playMediaItem(activeMedia, activeEntryId || undefined, 0, selectedAudioTrack, true, false);
       } else if (streamSource?.mode === 'network' && networkStreamUrl && /^https?:\/\//i.test(networkStreamUrl)) {
-        // Fallback: if a remote HTTP/HTTPS stream URL cannot play directly in HTML5 <video>, open in Web Stream Embed player
+        // Fallback: if a remote HTTP/HTTPS stream URL cannot play directly in HTML5 <video>,
+        // switch to the clean video-only embed player (never loading a raw YouTube webpage)
+        const hostHint = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+        const resolvedFallback = resolveStreamUrl(networkStreamUrl, hostHint);
+        const fallbackEmbedUrl =
+          streamSource.embedUrl ||
+          (resolvedFallback.ok && resolvedFallback.embedUrl ? resolvedFallback.embedUrl : networkStreamUrl);
         setStreamSource({
-          url: networkStreamUrl,
-          embedUrl: networkStreamUrl,
+          url: fallbackEmbedUrl,
+          embedUrl: fallbackEmbedUrl,
           mode: 'embed',
-          platform: 'Web Stream',
+          platform: streamSource.platform || (resolvedFallback.ok ? resolvedFallback.platform : 'Web Stream'),
           originalUrl: networkStreamUrl,
           durationSec: 0,
           startOffsetSec: 0,
-          reason: 'Web Embed Fallback'
+          reason: 'Video Player Fallback'
         });
-        addToast('Switched to Web Stream Player');
+        addToast('Switched to Video Stream Player');
       }
     };
 

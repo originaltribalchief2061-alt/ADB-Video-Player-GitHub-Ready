@@ -167,7 +167,7 @@ test('parseTimeOffsetSec parses numeric and h/m/s timestamps', () => {
   assert.equal(parseTimeOffsetSec(null), 0);
 });
 
-test('strips YouTube Mix/Radio playlists (RD...) and origin-less enablejsapi while preserving real playlists', () => {
+test('strips YouTube Mix/Radio playlists (RD...) and rejects non-video YouTube pages while preserving real playlists', () => {
   const radioUrl =
     'https://www.youtube.com/watch?v=YK5ft2xmyaM&list=RDYK5ft2xmyaM&start_radio=1&pp=ygUPcmVzaGFtIGthIHJ1bWFs';
   const radio = resolveStreamUrl(radioUrl);
@@ -176,9 +176,9 @@ test('strips YouTube Mix/Radio playlists (RD...) and origin-less enablejsapi whi
     assert.equal(radio.mode, 'embed');
     assert.equal(radio.platform, 'YouTube');
     assert.match(radio.embedUrl || '', /^https:\/\/www\.youtube\.com\/embed\/YK5ft2xmyaM\?/);
+    assert.match(radio.embedUrl || '', /iv_load_policy=3/);
     assert.doesNotMatch(radio.embedUrl || '', /[?&]list=/);
     assert.doesNotMatch(radio.embedUrl || '', /enablejsapi=/);
-    assert.equal(radio.directUrl, 'https://www.youtube.com/watch?v=YK5ft2xmyaM');
   }
 
   const realPlaylistVideo = resolveStreamUrl('https://www.youtube.com/watch?v=YK5ft2xmyaM&list=PL1234567890&t=30');
@@ -186,7 +186,22 @@ test('strips YouTube Mix/Radio playlists (RD...) and origin-less enablejsapi whi
   if (realPlaylistVideo.ok) {
     assert.match(realPlaylistVideo.embedUrl || '', /list=PL1234567890/);
     assert.match(realPlaylistVideo.embedUrl || '', /start=30/);
-    assert.equal(realPlaylistVideo.directUrl, 'https://www.youtube.com/watch?v=YK5ft2xmyaM&t=30s');
+  }
+
+  const attrLink = resolveStreamUrl('https://www.youtube.com/attribution_link?u=%2Fwatch%3Fv%3DYK5ft2xmyaM%26feature%3Dshare');
+  assert.equal(attrLink.ok, true);
+  if (attrLink.ok) {
+    assert.match(attrLink.embedUrl || '', /^https:\/\/www\.youtube\.com\/embed\/YK5ft2xmyaM\?/);
+  }
+
+  // Never open full YouTube homepage, channel, or search pages inside the player
+  for (const ytPage of [
+    'https://www.youtube.com/',
+    'https://www.youtube.com/@zeemusiccompany',
+    'https://www.youtube.com/results?search_query=music'
+  ]) {
+    const res = resolveStreamUrl(ytPage);
+    assert.equal(res.ok, false, `Expected rejection for non-video YouTube page: ${ytPage}`);
   }
 
   assert.equal(isEmbeddableYouTubePlaylist('RDYK5ft2xmyaM'), false);

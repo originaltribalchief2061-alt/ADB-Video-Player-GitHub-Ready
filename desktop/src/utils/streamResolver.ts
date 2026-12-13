@@ -7,7 +7,6 @@ export interface ResolvedStream {
   originalUrl: string;
   playbackUrl: string;
   embedUrl?: string;
-  directUrl?: string;
   isDirectMedia?: boolean;
   isHls?: boolean;
   isDash?: boolean;
@@ -277,7 +276,7 @@ function normalizeCandidateUrl(rawInput: string): { url?: URL; normalized?: stri
   }
 }
 
-function resolveYouTube(parsed: URL): ResolvedStream | null {
+function resolveYouTube(parsed: URL): StreamResolveResult | null {
   const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
   const isYtDomain =
     host === 'youtube.com' ||
@@ -288,24 +287,35 @@ function resolveYouTube(parsed: URL): ResolvedStream | null {
 
   if (!isYtDomain) return null;
 
-  const segments = parsed.pathname.split('/').filter(Boolean);
+  // Handle YouTube attribution_link redirect URLs (e.g. /attribution_link?u=%2Fwatch%3Fv%3D...)
+  let targetUrl = parsed;
+  if (parsed.pathname === '/attribution_link' && parsed.searchParams.get('u')) {
+    try {
+      targetUrl = new URL(parsed.searchParams.get('u')!, 'https://www.youtube.com');
+    } catch {
+      targetUrl = parsed;
+    }
+  }
+
+  const segments = targetUrl.pathname.split('/').filter(Boolean);
   let videoId = '';
-  const listId = parsed.searchParams.get('list') || '';
-  const startSec = parseTimeOffsetSec(parsed.searchParams.get('t') || parsed.searchParams.get('start'));
+  const listId = targetUrl.searchParams.get('list') || '';
+  const startSec = parseTimeOffsetSec(targetUrl.searchParams.get('t') || targetUrl.searchParams.get('start'));
 
   if (host === 'youtu.be') {
     videoId = segments[0] || '';
-  } else if (parsed.pathname === '/watch' || segments[0] === 'watch') {
-    videoId = parsed.searchParams.get('v') || '';
+  } else if (targetUrl.pathname === '/watch' || segments[0] === 'watch') {
+    videoId = targetUrl.searchParams.get('v') || '';
   } else if (segments[0] === 'shorts' || segments[0] === 'live' || segments[0] === 'embed' || segments[0] === 'v' || segments[0] === 'e') {
     videoId = segments[1] || '';
-  } else if (segments[0] === 'playlist' && listId) {
+  } else if (segments[0] === 'playlist' && isEmbeddableYouTubePlaylist(listId)) {
     const params = new URLSearchParams({
       list: listId,
       autoplay: '1',
       rel: '0',
       modestbranding: '1',
-      playsinline: '1'
+      playsinline: '1',
+      iv_load_policy: '3'
     });
     const embedUrl = `https://www.youtube.com/embed/videoseries?${params.toString()}`;
     return {
@@ -315,7 +325,7 @@ function resolveYouTube(parsed: URL): ResolvedStream | null {
       originalUrl: parsed.toString(),
       playbackUrl: embedUrl,
       embedUrl,
-      reason: 'YouTube Playlist Embed'
+      reason: 'YouTube Playlist Video Player'
     };
   }
 
@@ -324,7 +334,8 @@ function resolveYouTube(parsed: URL): ResolvedStream | null {
       autoplay: '1',
       rel: '0',
       modestbranding: '1',
-      playsinline: '1'
+      playsinline: '1',
+      iv_load_policy: '3'
     });
     if (startSec > 0) params.set('start', String(startSec));
     if (isEmbeddableYouTubePlaylist(listId)) {
@@ -332,9 +343,6 @@ function resolveYouTube(parsed: URL): ResolvedStream | null {
     }
 
     const embedUrl = `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
-    const directParams = new URLSearchParams({ v: videoId });
-    if (startSec > 0) directParams.set('t', `${startSec}s`);
-    const directUrl = `https://www.youtube.com/watch?${directParams.toString()}`;
     const label = segments[0] === 'shorts' ? 'YouTube Shorts' : segments[0] === 'live' ? 'YouTube Live' : 'YouTube';
     return {
       ok: true,
@@ -343,12 +351,15 @@ function resolveYouTube(parsed: URL): ResolvedStream | null {
       originalUrl: parsed.toString(),
       playbackUrl: embedUrl,
       embedUrl,
-      directUrl,
-      reason: `${label} Stream Player`
+      reason: `${label} Video Player`
     };
   }
 
-  return null;
+  // Never fall through and render the full YouTube homepage/channel/search webpage inside the video player
+  return {
+    ok: false,
+    error: 'Please paste a specific YouTube video or playlist link (not a YouTube homepage, channel, or search page).'
+  };
 }
 
 function resolveFacebook(parsed: URL): ResolvedStream | null {

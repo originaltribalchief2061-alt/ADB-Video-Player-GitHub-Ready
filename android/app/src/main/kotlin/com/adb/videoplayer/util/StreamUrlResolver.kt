@@ -126,8 +126,8 @@ object StreamUrlResolver {
         segments.firstOrNull() in setOf("shorts", "live", "embed", "v", "e") -> segments.getOrNull(1).orEmpty()
         else -> ""
       }
-      if (segments.firstOrNull() == "playlist" && !listId.isNullOrBlank()) {
-        val embed = "https://www.youtube.com/embed/videoseries?list=${encode(listId)}&autoplay=1&rel=0&playsinline=1"
+      if (segments.firstOrNull() == "playlist" && isEmbeddableYouTubePlaylist(listId)) {
+        val embed = "https://www.youtube.com/embed/videoseries?list=${encode(listId!!)}&autoplay=1&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3"
         return StreamResolveOutcome.Success(ResolvedStreamUrl(fullUrl, embed, embed, "YouTube Playlist", true))
       }
       if (ytIdRegex.matches(videoId)) {
@@ -135,7 +135,7 @@ object StreamUrlResolver {
           if (startSec > 0) append("&start=$startSec")
           if (isEmbeddableYouTubePlaylist(listId)) append("&list=${encode(listId!!)}")
         }
-        val embed = "https://www.youtube.com/embed/${encode(videoId)}?autoplay=1&rel=0&modestbranding=1&playsinline=1$extra"
+        val embed = "https://www.youtube.com/embed/${encode(videoId)}?autoplay=1&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3$extra"
         val label = when (segments.firstOrNull()) {
           "shorts" -> "YouTube Shorts"
           "live" -> "YouTube Live"
@@ -143,6 +143,7 @@ object StreamUrlResolver {
         }
         return StreamResolveOutcome.Success(ResolvedStreamUrl(fullUrl, embed, embed, label, true))
       }
+      return StreamResolveOutcome.Error("Please paste a specific YouTube video or playlist link (not a YouTube homepage or channel page).")
     }
 
     // 2. Facebook
